@@ -2,10 +2,20 @@ import type { EngineError, Result, SessionClock, SessionSeconds } from './core.j
 import type { ParameterTransition, SemanticParameters } from './parameters.js';
 import type { ProfileId, SceneV1 } from './scenes.js';
 
-export interface ScheduledParameters {
+export interface ParameterUpdate {
   readonly clockRevision: number;
   readonly sequence: number;
+  readonly firstAudioFrame: number;
   readonly transition: ParameterTransition;
+  // A separate Int32 cell per update: pending=0, authorized=1, applied=2, cancelled=3.
+  readonly gate: SharedArrayBuffer;
+}
+
+export interface ParameterAcknowledgement<Output extends 'audio' | 'graphics'> {
+  readonly output: Output;
+  readonly clockRevision: number;
+  readonly sequence: number;
+  readonly firstAudioFrame: number;
 }
 
 export interface SessionStart {
@@ -31,7 +41,8 @@ export interface ArmAcknowledgement<Output extends 'audio' | 'graphics'> {
 export interface PreparedOutput<Output extends 'audio' | 'graphics'> {
   // Audio acknowledges only after the worklet has installed the plan and the gate.
   arm(start: SessionStart): Promise<Result<ArmAcknowledgement<Output>, EngineError>>;
-  schedule(update: ScheduledParameters): Promise<Result<void, EngineError>>;
+  // Stage a candidate without changing the current transition. Audio ACK comes from the worklet.
+  stageParameters(update: ParameterUpdate): Promise<Result<ParameterAcknowledgement<Output>, EngineError>>;
   pause(at: SessionSeconds): Promise<Result<void, EngineError>>;
   dispose(): Promise<void>;
 }
@@ -55,8 +66,13 @@ export interface PreparedAudio extends PreparedOutput<'audio'> {
   silence(): void;
 }
 
+export interface PreparationCancellation {
+  readonly aborted: boolean;
+  onAbort(listener: () => void): () => void;
+}
+
 export interface OutputBackend<Plan, Output extends PreparedOutput<'audio' | 'graphics'>> {
-  prepare(plan: Plan, report: (error: EngineError) => void, signal: AbortSignal):
+  prepare(plan: Plan, report: (error: EngineError) => void, cancellation: PreparationCancellation):
     Promise<Result<Output, EngineError>>;
 }
 

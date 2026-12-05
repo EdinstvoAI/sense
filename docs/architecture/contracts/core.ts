@@ -7,7 +7,7 @@ export type EngineError =
   | { readonly code: 'unsupported-version' | 'profile-unavailable' }
   | { readonly code: 'unsupported-device'; readonly reason?: 'shared-memory-unavailable' }
   | { readonly code: 'duplicate-profile' }
-  | { readonly code: 'startup-timeout' }
+  | { readonly code: 'startup-timeout' | 'update-timeout' }
   | { readonly code: 'invalid-state' | 'activation-required' | 'capacity-exceeded' | 'cancelled' }
   | { readonly code: 'subsystem-failed'; readonly subsystem: 'graphics' | 'audio'; readonly recoverable: boolean };
 

@@ -4,7 +4,8 @@ export type Result<Value, Failure> =
 
 export type EngineError =
   | { readonly code: 'invalid-input'; readonly path: string }
-  | { readonly code: 'unsupported-version' | 'profile-unavailable' | 'unsupported-device' }
+  | { readonly code: 'unsupported-version' | 'profile-unavailable' }
+  | { readonly code: 'unsupported-device'; readonly reason?: 'shared-memory-unavailable' }
   | { readonly code: 'duplicate-profile' }
   | { readonly code: 'startup-timeout' }
   | { readonly code: 'invalid-state' | 'activation-required' | 'capacity-exceeded' | 'cancelled' }

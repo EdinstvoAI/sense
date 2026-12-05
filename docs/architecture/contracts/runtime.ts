@@ -16,7 +16,8 @@ export interface SessionStart {
   readonly gate: StartGate;
 }
 
-// The Int32 at index 0 stores pending=0, authorized=1, started=2, cancelled=3.
+// The Int32 at index 0 stores pending=0, authorized=1, started=2, cancelled=3, interrupted=4.
+// Only started permits output. Cancelled and interrupted are terminal for this revision.
 export interface StartGate {
   readonly buffer: SharedArrayBuffer;
 }

@@ -6,13 +6,15 @@ const ts = require('typescript');
 const allowedDependencies = new Map([
   ['core', []],
   ['parameters', ['core']],
-  ['scenes', ['parameters']],
+  ['scenes', ['parameters', 'core']],
   ['runtime', ['core', 'parameters', 'scenes']],
   ['audio', ['runtime']],
   ['graphics', ['runtime']],
   ['sdk', ['core', 'parameters', 'scenes', 'runtime', 'graphics', 'audio']],
   ['studio', ['sdk']],
 ]);
+
+const sourceBackedContracts = new Set(['core', 'parameters', 'scenes']);
 
 function checkGraph(graph) {
   for (const [module, dependencies] of Object.entries(graph)) {
@@ -70,7 +72,9 @@ function checkContract(graph, module, source) {
         throw new Error(importError);
       }
       const target = /^\.\/([a-z]+)\.js$/.exec(specifier.text)?.[1];
-      if (!target || !graph[module].includes(target)) {
+      const ownPackageEntry = sourceBackedContracts.has(module)
+        && specifier.text === `../../../packages/${module}/src/index.js`;
+      if (!ownPackageEntry && (!target || !graph[module].includes(target))) {
         throw new Error(`В контракте ${module} обнаружен необъявленный импорт ${specifier.text}`);
       }
     } else if (ts.isImportTypeNode(node) || ts.isImportEqualsDeclaration(node)

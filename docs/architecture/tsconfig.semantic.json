@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.neutral.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "noEmitOnError": true,
+    "rootDir": "../../packages",
+    "outDir": ".generated"
+  },
+  "files": ["../../packages/scenes/src/index.ts"]
+}

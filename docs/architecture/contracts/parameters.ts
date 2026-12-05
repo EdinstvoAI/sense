@@ -1,9 +1,7 @@
 import type { SessionSeconds } from './core.js';
 
-export type ParameterName = 'energy' | 'valence' | 'tension' | 'warmth' | 'depth'
-  | 'density' | 'organic' | 'motion' | 'complexity' | 'rhythm' | 'variation';
-
-export type SemanticParameters = Readonly<Record<ParameterName, number>>;
+import type { SemanticParameters } from '../../../packages/parameters/src/index.js';
+export type { ParameterName, SemanticParameters } from '../../../packages/parameters/src/index.js';
 
 export interface ParameterTransition {
   readonly at: SessionSeconds;

@@ -4,7 +4,7 @@
   "graphics": ["runtime"],
   "audio": ["runtime"],
   "runtime": ["core", "parameters", "scenes"],
-  "scenes": ["parameters"],
+  "scenes": ["parameters", "core"],
   "parameters": ["core"],
   "core": []
 }

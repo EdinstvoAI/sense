@@ -1,6 +1,4 @@
-export type Result<Value, Failure> =
-  | { readonly ok: true; readonly value: Value }
-  | { readonly ok: false; readonly error: Failure };
+export type { Result } from '../../../packages/core/src/index.js';
 
 export type EngineError =
   | { readonly code: 'invalid-input'; readonly path: string }

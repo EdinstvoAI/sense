@@ -37,3 +37,10 @@ test('Разрешённые локальные импорты и реэкспо
     export type { EngineState } from './core.js';
   `));
 });
+
+test('Контракт может брать типы из исходников только своего пакета', () => {
+  assert.doesNotThrow(() => checkContract(graph, 'scenes',
+    "export type { SemanticContextV1 } from '../../../packages/scenes/src/index.js';"));
+  assert.throws(() => checkContract(graph, 'core',
+    "export type { SemanticContextV1 } from '../../../packages/scenes/src/index.js';"), /необъявленный импорт/);
+});

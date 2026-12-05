@@ -1,5 +1,6 @@
 import { base, initialTrajectory, next, prepareTransition, probePlan, sampleSpace, soundControls, trajectoryAt } from './.generated/examples/profile-prototype/probe.js';
 import { createField } from './field.js';
+import { createStatistics } from './statistics.js';
 
 const canvas = document.querySelector('canvas');
 const status = document.querySelector('#status');
@@ -12,6 +13,8 @@ const oscillatorUrl = new URL('./oscillator.js', import.meta.url);
 const resources = { contexts: 0, fields: 0, nodes: 0, frameRequests: 0 };
 let active;
 let lastReport = null;
+let lost = false;
+let fault = null;
 
 function sizeCanvas() {
   const reduced = quality.value === 'low';
@@ -19,36 +22,24 @@ function sizeCanvas() {
   canvas.height = reduced ? 216 : 360;
 }
 
-function append(samples, sample) {
-  samples.push(sample);
-  if (samples.length > 720) samples.shift();
-}
-
-function aggregate(samples) {
-  if (!samples.length) return null;
-  const sorted = [...samples].sort((a, b) => a - b);
-  const at = (fraction) => sorted[Math.floor((sorted.length - 1) * fraction)];
-  return { count: sorted.length, p50: at(0.5), p95: at(0.95), p99: at(0.99) };
-}
-
 function report(session) {
   if (!session) return lastReport;
-  const intervals = aggregate(session.intervals);
+  const intervals = session.intervals.report();
   return {
-    frames: session.frames, intervals, submission: aggregate(session.submission), gpu: aggregate(session.gpu),
-    frameGaps: intervals ? session.intervals.filter((value) => value > intervals.p50 * 1.5).length : 0,
+    frames: session.frames, intervals, submission: session.submission.report(), gpu: session.gpu.report(),
+    frameGaps: intervals.all?.gaps ?? 0,
     skippedFrames: session.skippedFrames,
     audio: session.audio.state, sampleRate: session.audio.sampleRate, audibleSamples: session.audibleSamples,
     renderer: session.field.renderer, features: session.field.features,
     productionTime: Math.max(0, session.audio.currentTime - session.epoch),
     updates: session.updates, activeEnergy: session.activeEnergy,
     maxControlError: session.maxControlError, audioChecks: session.audioChecks, lastAudio: session.lastAudio,
-    issue: session.issue,
+    issue: session.issue, expiredUpdates: session.expiredUpdates,
   };
 }
 
 function segmentAt(session, time) {
-  if (session.pending?.staged && time >= session.pending.transition.at) return session.pending.transition;
+  if (session.pending?.applied && time >= session.pending.transition.at) return session.pending.transition;
   return time >= session.segment.at ? session.segment : (session.previous ?? session.segment);
 }
 
@@ -75,9 +66,9 @@ function render(session, stamp) {
   }
   const time = session.audio.currentTime - session.epoch;
   if (time >= 0) {
-    if (session.lastFrame !== null) append(session.intervals, stamp - session.lastFrame);
+    if (session.lastFrame !== null) session.intervals.push(stamp - session.lastFrame);
     session.lastFrame = stamp;
-    if (session.pending?.staged && time >= session.pending.transition.at + session.pending.transition.duration) {
+    if (session.pending?.applied && time >= session.pending.transition.at + session.pending.transition.duration) {
       session.previous = session.segment;
       session.segment = session.pending.transition;
       session.pending = null;
@@ -90,8 +81,8 @@ function render(session, stamp) {
     session.activeEnergy = trajectoryAt(segment, time).effective.energy;
     const before = performance.now();
     const gpuMs = session.field.draw(time, frame, probePlan.graphics.seed, Number(method.value));
-    append(session.submission, performance.now() - before);
-    if (gpuMs !== null) append(session.gpu, gpuMs);
+    session.submission.push(performance.now() - before);
+    if (gpuMs !== null) session.gpu.push(gpuMs);
     session.frames += 1;
     if (session.frames % 10 === 0) {
       session.analyser.getFloatTimeDomainData(session.samples);
@@ -103,12 +94,22 @@ function render(session, stamp) {
 
 function receive(session, data) {
   if (session !== active) return;
-  if (data.type === 'staged' && session.pending?.transition.at === data.at) session.pending.staged = true;
-  if (data.type === 'late' && session.pending?.transition.at === data.at) {
+  if (data.type === 'staged' && session.pending?.transition.at === data.at) {
+    if (fault?.drop) { fault = null; return; }
+    const authorize = () => {
+      session.ackDelay = 0;
+      if (session === active && session.pending?.transition.at === data.at
+        && session.audio.currentTime - session.epoch < data.at) session.node.port.postMessage({ type: 'authorize', at: data.at });
+    };
+    if (fault?.delay) { session.ackDelay = setTimeout(authorize, fault.delay); fault = null; }
+    else authorize();
+  }
+  if (data.type === 'applied' && session.pending?.transition.at === data.at) session.pending.applied = true;
+  if (data.type === 'expired' && session.pending?.transition.at === data.at) {
     session.pending = null;
+    session.expiredUpdates += 1;
     updateButton.disabled = false;
-    status.value = 'Адаптер звука пропустил срок обновления.';
-    session.issue = 'late-update';
+    status.value = 'Срок обновления истёк. Прежняя траектория продолжается.';
   }
   if (data.type === 'error') {
     session.issue = data.message;
@@ -125,6 +126,7 @@ function receive(session, data) {
 }
 
 async function start() {
+  if (lost) return;
   startButton.disabled = true;
   lastReport = null;
   let audio;
@@ -152,7 +154,8 @@ async function start() {
     const session = {
       audio, field, node, analyser, epoch, samples: new Float32Array(analyser.fftSize),
       segment: initial, previous: null, pending: null, frameRequest: 0, lastFrame: null, frames: 0,
-      intervals: [], submission: [], gpu: [], audibleSamples: 0, updates: 0, activeEnergy: base.energy,
+      intervals: createStatistics(), submission: createStatistics(0.1, 100), gpu: createStatistics(0.1, 100),
+      audibleSamples: 0, updates: 0, expiredUpdates: 0, activeEnergy: base.energy, ackDelay: 0,
       maxControlError: 0, audioChecks: 0, lastAudio: null, issue: null, holdRendering: false, skippedFrames: 0,
     };
     active = session;
@@ -177,7 +180,7 @@ function update() {
   const at = Math.max(0, session.audio.currentTime - session.epoch) + 0.35;
   const to = session.segment.to === base ? next : base;
   const transition = prepareTransition(session.segment, at, to, 0.7);
-  session.pending = { transition, staged: false };
+  session.pending = { transition, applied: false };
   session.node.port.postMessage({ type: 'transition', transition });
   updateButton.disabled = true;
   status.value = 'Плавное обновление параметров.';
@@ -188,6 +191,7 @@ async function stop(message = 'Остановлено.') {
   const session = active;
   lastReport = report(session);
   active = undefined;
+  clearTimeout(session.ackDelay);
   if (session.frameRequest) { cancelAnimationFrame(session.frameRequest); resources.frameRequests -= 1; }
   session.node.port.close();
   session.node.disconnect();
@@ -199,7 +203,7 @@ async function stop(message = 'Остановлено.') {
   stopButton.disabled = true;
   await session.audio.close();
   resources.contexts -= 1;
-  startButton.disabled = false;
+  startButton.disabled = lost;
   status.value = message;
 }
 
@@ -252,7 +256,11 @@ startButton.addEventListener('click', start);
 updateButton.addEventListener('click', update);
 stopButton.addEventListener('click', () => { void stop(); });
 quality.addEventListener('change', sizeCanvas);
-canvas.addEventListener('webglcontextlost', (event) => { event.preventDefault(); void stop('Контекст WebGL потерян.'); });
+canvas.addEventListener('webglcontextlost', (event) => {
+  event.preventDefault();
+  lost = true;
+  void stop('Контекст WebGL потерян. Перезагрузите страницу для нового запуска.');
+});
 window.profileProbe = {
   report: () => report(active),
   resources: () => ({ ...resources }),
@@ -262,9 +270,19 @@ window.profileProbe = {
   },
   resetMetrics: () => {
     if (!active) return;
-    active.intervals.length = active.submission.length = active.gpu.length = 0;
+    active.intervals.reset(); active.submission.reset(); active.gpu.reset();
     active.lastFrame = null;
   },
   loseContext: () => active?.field.loseContext() ?? false,
   offline,
+  injectAcknowledgementFault: (settings) => { fault = settings; },
+  injectWorkletFault: () => active?.node.port.postMessage({ type: 'fault' }),
+  recordStream: () => {
+    if (!active) throw new Error('Сначала запустите прототип.');
+    const sink = active.audio.createMediaStreamDestination();
+    active.node.connect(sink);
+    const stream = canvas.captureStream(30);
+    for (const track of sink.stream.getAudioTracks()) stream.addTrack(track);
+    return stream;
+  },
 };

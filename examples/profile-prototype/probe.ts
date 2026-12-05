@@ -37,21 +37,37 @@ export function sampleTransition(from: SemanticParameters, to: SemanticParameter
   return next;
 }
 
-export function trajectoryAt(segment: Trajectory, time: number) {
+type ParametersBuffer = Record<ParameterName, number>;
+type PhaseBuffer = { -readonly [Key in keyof Phases]: Phases[Key] };
+type FrameBuffer = { -readonly [Key in keyof SpatialFrame]: SpatialFrame[Key] };
+
+function integratePhase(anchor: number, before: number, after: number, inside: number, weight: number, tail: number): number {
+  return anchor + before * inside + (after - before) * weight + after * tail;
+}
+
+function writeTrajectory(segment: Trajectory, time: number, effective: ParametersBuffer, phases: PhaseBuffer): void {
   const elapsed = Math.max(0, time - segment.at);
   const inside = Math.min(elapsed, segment.duration);
   const u = segment.duration ? inside / segment.duration : 1;
-  // Интеграл smoothstep(u) равен u³ − u⁴/2.
-  const integratedWeight = segment.duration * u * u * u * (1 - 0.5 * u);
-  const before = phaseRates(segment.from);
-  const after = phaseRates(segment.to);
+  const weight = segment.duration * u * u * u * (1 - 0.5 * u);
   const tail = elapsed - inside;
-  const integrate = (name: keyof Phases) => segment.anchor[name]
-    + before[name] * inside + (after[name] - before[name]) * integratedWeight + after[name] * tail;
-  return {
-    effective: segment.duration && u < 1 ? sampleTransition(segment.from, segment.to, u) : segment.to,
-    phases: { horizontal: integrate('horizontal'), vertical: integrate('vertical'), pulse: integrate('pulse') },
-  };
+  const from = segment.from;
+  const to = segment.to;
+  for (const name of PARAMETER_NAMES) effective[name] = interpolate(from[name], to[name], u);
+  phases.horizontal = integratePhase(segment.anchor.horizontal,
+    0.25 + 0.6 * from.motion, 0.25 + 0.6 * to.motion, inside, weight, tail);
+  phases.vertical = integratePhase(segment.anchor.vertical,
+    0.2 + 0.31 * from.motion + 0.23 * from.complexity,
+    0.2 + 0.31 * to.motion + 0.23 * to.complexity, inside, weight, tail);
+  phases.pulse = integratePhase(segment.anchor.pulse,
+    0.8 + from.rhythm + from.tension, 0.8 + to.rhythm + to.tension, inside, weight, tail);
+}
+
+export function trajectoryAt(segment: Trajectory, time: number) {
+  const effective = {} as ParametersBuffer;
+  const phases = {} as PhaseBuffer;
+  writeTrajectory(segment, time, effective, phases);
+  return { effective, phases };
 }
 
 export function prepareTransition(from: Trajectory, at: number, to: SemanticParameters, duration: number): Trajectory {
@@ -65,15 +81,9 @@ export const probeProfile: ProfileDefinition = {
   programs: { graphics: 'probe.field', audio: 'probe.tone' },
   sample({ sessionSeconds, seed, effective: p, phases }) {
     const phase = phases ?? trajectoryAt(initialTrajectory(seed, p), sessionSeconds).phases;
-    const swing = 0.05 + 0.18 * p.organic * p.variation;
-    return {
-      centerX: Math.sin(phase.horizontal) * swing,
-      centerY: Math.cos(phase.vertical) * swing,
-      spread: 0.18 + p.density * 0.52 + p.warmth * 0.15,
-      depth: p.depth,
-      activity: 0.6 * p.energy + 0.25 * p.valence + 0.15 * p.tension,
-      pulse: 0.5 + 0.5 * Math.sin(phase.pulse),
-    };
+    const frame = {} as FrameBuffer;
+    writeSpace(p, phase as Phases, frame);
+    return frame;
   },
 };
 
@@ -103,10 +113,38 @@ export function sampleSpace(segment: Trajectory, time: number) {
   return result.value;
 }
 
-export function soundControls(space: SpatialFrame) {
-  return {
-    frequency: 105 + 75 * space.activity + 12 * (probePlan.audio.seed / 0x100000000) + 6 * space.pulse,
-    gain: 0.025 + 0.02 * space.spread + 0.012 * space.pulse,
-    pan: Math.max(-1, Math.min(1, (space.depth - 0.5) * 0.75 + 2.4 * space.centerX)),
+function writeSpace(p: SemanticParameters, phase: Phases, out: FrameBuffer): void {
+  const swing = 0.05 + 0.18 * p.organic * p.variation;
+  out.centerX = Math.sin(phase.horizontal) * swing;
+  out.centerY = Math.cos(phase.vertical) * swing;
+  out.spread = 0.18 + p.density * 0.52 + p.warmth * 0.15;
+  out.depth = p.depth;
+  out.activity = 0.6 * p.energy + 0.25 * p.valence + 0.15 * p.tension;
+  out.pulse = 0.5 + 0.5 * Math.sin(phase.pulse);
+}
+
+interface SoundControls { frequency: number; gain: number; pan: number }
+
+function writeSound(space: SpatialFrame, out: SoundControls): void {
+  out.frequency = 105 + 75 * space.activity + 12 * (probePlan.audio.seed / 0x100000000) + 6 * space.pulse;
+  out.gain = 0.025 + 0.02 * space.spread + 0.012 * space.pulse;
+  out.pan = Math.max(-1, Math.min(1, (space.depth - 0.5) * 0.75 + 2.4 * space.centerX));
+}
+
+export function soundControls(space: SpatialFrame): SoundControls {
+  const output = {} as SoundControls;
+  writeSound(space, output);
+  return output;
+}
+
+// Рабочие буферы принадлежат конкретному процессору и не выдаются из публичного реестра.
+export function createSoundSampler() {
+  const effective = {} as ParametersBuffer;
+  const phases = {} as PhaseBuffer;
+  const frame = {} as FrameBuffer;
+  return (segment: Trajectory, time: number, output: SoundControls): void => {
+    writeTrajectory(segment, time, effective, phases);
+    writeSpace(effective, phases, frame);
+    writeSound(frame, output);
   };
 }

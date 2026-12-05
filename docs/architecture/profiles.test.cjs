@@ -214,3 +214,43 @@ test('Общая траектория воспроизводится без по
   assert.deepEqual(soundControls(sampleSpace(structuredClone(second), time)), audio);
   assert.notDeepEqual(soundControls(sampleSpace(second, 1801)), soundControls(sampleSpace(second, 1802)));
 });
+
+test('Ранняя просадка остаётся в статистике всей сессии после заполнения скользящего окна', async () => {
+  const { createStatistics } = await import('../../examples/profile-prototype/statistics.js');
+  const statistics = createStatistics(1, 1000, 720);
+  for (let index = 0; index < 21; index += 1) statistics.push(240.2);
+  for (let index = 0; index < 1000; index += 1) statistics.push(16.2);
+  const { all, rolling } = statistics.report();
+  assert.deepEqual(all, { count: 1021, p50: 17, p95: 17, p99: 241, max: 240.2, gaps: 21 });
+  assert.deepEqual(rolling, { count: 720, p50: 16.2, p95: 16.2, p99: 16.2, max: 16.2, gaps: 0 });
+  statistics.reset();
+  assert.deepEqual(statistics.report(), { all: null, rolling: null });
+});
+
+test('После передачи кадра профиль не может изменить его повторной записью, включая вложенные ориентиры', async () => {
+  const { probeProfile } = await prototype;
+  const input = { sessionSeconds: 1, seed: 1, effective: parameters };
+  const features = [{ kind: 'branch', from: [0, 0, 0], to: [0, 1, 0], growth: 0.6 }];
+  const source = { ...probeProfile.sample(input), features };
+  const registry = createProfileRegistry(programCatalog);
+  registry.register({ ...probeProfile, sample: () => source });
+  const registered = registry.resolve('fluid').value;
+  const first = registered.sample(input).value;
+  assert.equal(registered.sample(input).value, first);
+  assert.throws(() => { source.depth = -1; }, TypeError);
+  assert.throws(() => { features[0].to[1] = Infinity; }, TypeError);
+  assert.throws(() => { features[0].growth = 2; }, TypeError);
+  assert.throws(() => { features.pop(); }, TypeError);
+  assert.equal(first.features[0].to[1], 1);
+});
+
+test('Предвыделенный аудиосэмплер даёт те же значения, что и пространственный снимок', async () => {
+  const { base, next, probePlan, initialTrajectory, prepareTransition, sampleSpace, soundControls, createSoundSampler } = await prototype;
+  const segment = prepareTransition(initialTrajectory(probePlan.spatialSeed, base), 1800, next, 0.7);
+  const sample = createSoundSampler();
+  const output = { frequency: 0, gain: 0, pan: 0 };
+  for (const time of [1800, 1800.02, 1800.68, 1800.7, 1801, 1900]) {
+    sample(segment, time, output);
+    assert.deepEqual(output, soundControls(sampleSpace(segment, time)));
+  }
+});

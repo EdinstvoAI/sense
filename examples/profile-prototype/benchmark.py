@@ -79,6 +79,7 @@ def validate_trajectory(summary):
 
 def exercise_session(page):
     start(page)
+    before_pixels = page.locator('canvas').screenshot()
     first = audio_after(page, 0.2)
     moving_audio(first, audio_after(page, first['time'] + 0.25))
     before = page.evaluate('window.profileProbe.setRenderingHeld(true)')
@@ -97,23 +98,25 @@ def exercise_session(page):
     after = report(page)
     assert after['frames'] > skipped['frames'] and after['activeEnergy'] > before['activeEnergy']
     validate_trajectory(after)
+    assert page.locator('canvas').screenshot() != before_pixels, 'Кадры сцены не изменились'
+    after['pixelsChanged'] = True
     stop(page)
     return after
 
 
-def offline_audio(page):
-    render = '''async () => {
+def offline_audio(page, timeout=8000):
+    render = '''async (timeoutMs) => {
       let timeout;
       try {
-        return await Promise.race([window.profileProbe.offline(), new Promise((resolve) => {
-          timeout = setTimeout(() => resolve({available: false, reason: 'OfflineAudioContext не завершил рендер'}), 8000);
+        return await Promise.race([window.profileProbe.offline(), new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('OfflineAudioContext не завершил рендер')), timeoutMs);
         })]);
       } finally { clearTimeout(timeout); }
     }'''
-    result = page.evaluate(render)
+    result = page.evaluate(render, timeout)
     if not result['available']:
         return result
-    repeated = page.evaluate(render)
+    repeated = page.evaluate(render, timeout)
     assert repeated['available'] and repeated['finite'] and result['finite'], (result, repeated)
     assert max(result['maxStep'], repeated['maxStep']) < 0.01, 'Скачок пробного осциллятора'
     for window in ('before', 'during', 'after'):
@@ -122,6 +125,65 @@ def offline_audio(page):
     assert result['before'] != result['after'], 'Обновление не повлияло на записанный аудиосигнал'
     result['repeatFingerprintMatches'] = result['fingerprint'] == repeated['fingerprint']
     return result
+
+
+def check_deadlines(page):
+    start(page)
+    observed = []
+    for number, (name, settings) in enumerate([('delayed-ack', {'delay': 500}), ('lost-ack', {'drop': True}), ('main-stall', None)], 1):
+        if settings:
+            page.evaluate('(fault) => window.profileProbe.injectAcknowledgementFault(fault)', settings)
+        if name == 'main-stall':
+            page.evaluate('''() => {
+              document.querySelector('#update').click();
+              const until = performance.now() + 500;
+              while (performance.now() < until) { /* Имитация занятого главного потока. */ }
+            }''')
+        else:
+            page.click('#update')
+        page.wait_for_function('(number) => window.profileProbe.report()?.expiredUpdates === number', arg=number, polling=50)
+        summary = report(page)
+        assert summary['updates'] == 0 and summary['activeEnergy'] == 0.25, summary
+        validate_trajectory(summary)
+        observed.append({'scenario': name, 'status': 'passed', 'expiredUpdates': number,
+                         'updates': summary['updates'], 'maxControlError': summary['maxControlError']})
+    page.click('#update')
+    page.wait_for_function('window.profileProbe.report()?.updates === 1', polling=50)
+    stop(page)
+    return observed
+
+
+def check_program_failure(context, url):
+    page = context.new_page()
+    page.set_default_timeout(12000)
+    page.add_init_script("""(() => {
+      const Native = window.AudioContext;
+      window.AudioContext = class extends Native {
+        get audioWorklet() { return { addModule: () => Promise.reject(new Error('Введённый отказ программы.')) }; }
+      };
+    })();""")
+    try:
+        load(page, url)
+        page.click('#start')
+        wait_state(page, 'Введённый отказ программы.')
+        assert resources(page) == ZERO
+    finally:
+        page.close()
+
+
+def check_offline_timeout(context, url):
+    page = context.new_page()
+    try:
+        load(page, url)
+        page.evaluate('() => { window.profileProbe.offline = () => new Promise(() => {}); }')
+        try:
+            offline_audio(page, 50)
+        except BrowserError as error:
+            assert 'OfflineAudioContext не завершил рендер' in str(error)
+        else:
+            raise AssertionError('Зависание OfflineAudioContext прошло как успешная проверка')
+    finally:
+        page.close()
 
 
 def browser_case(browser, engine, viewport, rate=1):
@@ -202,24 +264,43 @@ def smoke(browser, engine, url, only_desktop):
         try:
             capabilities = load(page, url)
             before = heap(session)
-            offline = offline_audio(page) if viewport == 'desktop' else None
+            offline = None
+            if viewport == 'desktop':
+                offline_page = context.new_page()
+                try:
+                    load(offline_page, url)
+                    offline = offline_audio(offline_page)
+                finally:
+                    offline_page.close()
+                check_offline_timeout(context, url)
             no_backend(context, url)
             if not (capabilities['webgl2'] and capabilities['audioWorklet']):
                 emit(mode='smoke', engine=engine, viewport=viewport, status='unsupported-backend',
                      capabilities=capabilities, backendUnavailableHandled=True, offline=offline)
                 continue
+            deadlines = check_deadlines(page) if viewport == 'desktop' else None
+            if viewport == 'desktop':
+                check_program_failure(context, url)
+                start(page)
+                page.evaluate('window.profileProbe.injectWorkletFault()')
+                wait_state(page, 'Ошибка профиля.')
+                assert resources(page) == ZERO
             first = exercise_session(page)
             repeated = exercise_session(page)
             start(page)
             lost = page.evaluate('window.profileProbe.loseContext()')
             if lost:
-                wait_state(page, 'Контекст WebGL потерян.')
-                assert resources(page) == ZERO, 'После потери WebGL остались ресурсы'
+                wait_state(page, 'Контекст WebGL потерян. Перезагрузите страницу для нового запуска.')
+                assert resources(page) == ZERO and page.locator('#start').is_disabled()
+                load(page, url)
+                start(page)
+                stop(page)
             else:
                 stop(page)
             assert not errors, errors
             emit(mode='smoke', engine=engine, viewport=viewport, status='passed', capabilities=capabilities,
-                 offline=offline, contextLoss='passed' if lost else 'unavailable',
+                 offline=offline, contextLoss='passed-reload' if lost else 'unavailable', deadlines=deadlines,
+                 programAndWorkletFaults='passed' if viewport == 'desktop' else None,
                  heapBefore=before, heapAfter=heap(session), resources=resources(page),
                  first=first, repeated=repeated, backendUnavailableHandled=True)
             live += 1
@@ -260,7 +341,7 @@ def performance(browser, engine, url, args):
                 stop(page)
                 emit(mode='perf', engine=engine, viewport=viewport, cpuRate=rate, software=args.software,
                      resolution='384×216' if quality == 'low' else '640×360', method=method, repeat=run + 1,
-                     status='recorded', capabilities=capabilities, result=result,
+                     status='passed', capabilities=capabilities, result=result,
                      heapBefore=before, heapAfter=heap(session), resources=resources(page))
             live += 1
         finally:
@@ -297,14 +378,22 @@ def soak(browser, engine, url, seconds):
         context.close()
 
 
+def validate_outcomes(outcomes, required, require_live):
+    missing = [engine for engine in required if outcomes.get(engine) in (None, 'browser-unavailable')]
+    failing = [engine for engine, status in outcomes.items() if status == 'failed']
+    if missing or failing or (require_live and 'passed' not in outcomes.values()):
+        raise SystemExit(f'Браузерная матрица не завершена. Недоступные обязательные: {missing}. Ошибки: {failing}. Статусы: {outcomes}.')
+
+
 def run_matrix(playwright, url, args):
-    live = 0
+    outcomes = {}
     for engine in args.engine:
         flags = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] if args.software else []
         try:
             channel = 'chromium' if engine == 'chromium' and not args.executable else None
             browser = getattr(playwright, engine).launch(args=flags, channel=channel, executable_path=args.executable, timeout=15000)
         except BrowserError as error:
+            outcomes[engine] = 'browser-unavailable'
             emit(mode=args.mode, engine=engine, status='browser-unavailable', platform=platform.platform(),
                  reason=str(error).splitlines()[0], flags=flags, arguments=sys.argv[1:])
             continue
@@ -313,15 +402,19 @@ def run_matrix(playwright, url, args):
                  python=platform.python_version(), playwright=version('playwright'), flags=flags,
                  arguments=sys.argv[1:])
             if args.mode == 'smoke':
-                live += smoke(browser, engine, url, args.desktop_only)
+                live = smoke(browser, engine, url, args.desktop_only)
             elif args.mode == 'perf':
-                live += performance(browser, engine, url, args)
+                live = performance(browser, engine, url, args)
             else:
-                live += soak(browser, engine, url, args.soak_seconds)
+                live = soak(browser, engine, url, args.soak_seconds)
+            outcomes[engine] = 'passed' if live else 'unsupported-backend'
+        except (BrowserError, AssertionError) as error:
+            outcomes[engine] = 'failed'
+            emit(mode=args.mode, engine=engine, status='failed', reason=str(error))
         finally:
             browser.close()
-    if args.require_live and not live:
-        raise SystemExit('Ни один браузер не выполнил сценарий с обоими выходами.')
+    emit(mode='summary', outcomes=outcomes)
+    validate_outcomes(outcomes, args.require_engine, args.require_live)
 
 
 def main():
@@ -334,6 +427,7 @@ def main():
     parser.add_argument('--soak-seconds', default=60, type=float, help='Длительность реального прогона')
     parser.add_argument('--software', action='store_true', help='Использовать SwiftShader в Chromium')
     parser.add_argument('--desktop-only', action='store_true', help='Один размер для обязательной проверки CI')
+    parser.add_argument('--require-engine', action='append', default=[], choices=['chromium', 'firefox', 'webkit'])
     parser.add_argument('--require-live', action='store_true', help='Вернуть ошибку, если ни один браузер не вывел графику и звук')
     parser.add_argument('--executable', help='Путь к установленному Chromium или Chrome')
     args = parser.parse_args()

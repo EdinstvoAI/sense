@@ -3,7 +3,7 @@ import type { InvalidInput, ProfileFailure, ProfileProgramUnavailable, Result } 
 import type { SemanticParameters } from '../../parameters/src/index.js';
 import { PROFILE_IDS } from '../../scenes/src/index.js';
 import type { ProfileId, SceneV1 } from '../../scenes/src/index.js';
-import { validSpatialFrame } from './spatial.js';
+import { freezeSpatialFrame, validSpatialFrame } from './spatial.js';
 import type { SpatialFrame } from './spatial.js';
 
 export type { Position3, SpatialFeature, SpatialFrame } from './spatial.js';
@@ -98,7 +98,7 @@ export function createProfileRegistry(available: ProgramAvailability): ProfileRe
           sample(input) {
             try {
               const frame = sample(input);
-              if (validSpatialFrame(frame)) return { ok: true, value: frame };
+              if (validSpatialFrame(frame)) return { ok: true, value: freezeSpatialFrame(frame) };
             } catch {
               return { ok: false, error: { code: 'profile-failed', phase: 'sample', reason: 'exception' } };
             }

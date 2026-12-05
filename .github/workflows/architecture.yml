@@ -40,5 +40,6 @@ jobs:
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name=sense_ci
           pactl set-default-sink sense_ci
-          "$RUNNER_TEMP/sense-playwright/bin/python" ../../examples/profile-prototype/benchmark.py --mode smoke --engine chromium --software --desktop-only --require-live
-          "$RUNNER_TEMP/sense-playwright/bin/python" ../../examples/profile-prototype/benchmark.py --mode smoke --engine firefox --engine webkit --desktop-only
+          "$RUNNER_TEMP/sense-playwright/bin/python" -m unittest discover -s ../../examples/profile-prototype -p test_benchmark.py
+          "$RUNNER_TEMP/sense-playwright/bin/python" ../../examples/profile-prototype/benchmark.py --mode smoke --engine chromium --require-engine chromium --software --desktop-only --require-live
+          "$RUNNER_TEMP/sense-playwright/bin/python" ../../examples/profile-prototype/benchmark.py --mode smoke --engine firefox --engine webkit --require-engine firefox --require-engine webkit --desktop-only

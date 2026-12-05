@@ -1,13 +1,26 @@
-"""Измеряет четыре метода в Chromium на двух размерах кадра."""
+"""Проверки и измерения браузерного прототипа Sense. Результат — JSONL."""
 
 import argparse
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from importlib.metadata import version
 import json
+from math import isfinite
 from pathlib import Path
+import platform
+import sys
 from threading import Thread
+from time import monotonic
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as BrowserError, sync_playwright
+
+
+VIEWPORTS = {
+    'desktop': (1024, 800, 1),
+    'phone-dpr2': (390, 844, 2),
+    'phone-dpr3': (430, 932, 3),
+}
+ZERO = {'contexts': 0, 'fields': 0, 'nodes': 0, 'frameRequests': 0}
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
@@ -15,37 +28,317 @@ class QuietHandler(SimpleHTTPRequestHandler):
         pass
 
 
-def measure(page, method, quality, seconds):
+def emit(**record):
+    print(json.dumps(record, ensure_ascii=False, allow_nan=False), flush=True)
+
+
+def report(page):
+    return page.evaluate('window.profileProbe.report()')
+
+
+def resources(page):
+    return page.evaluate('window.profileProbe.resources()')
+
+
+def wait_state(page, message):
+    page.wait_for_function("(message) => document.querySelector('#status').value === message", arg=message)
+
+
+def start(page, method=0, quality='full'):
     page.select_option('#method', str(method))
     page.select_option('#quality', quality)
     page.click('#start')
-    page.wait_for_function("window.profileProbe.report()?.frames >= 12")
-    initial = page.evaluate('window.profileProbe.report()')
-    assert initial['audibleSamples'] > 0, 'Анализатор не обнаружил сигнал до обновления'
+    page.wait_for_function('window.profileProbe.report()?.frames >= 12 || !document.querySelector("#start").disabled')
+    summary = report(page)
+    assert summary and summary['frames'] >= 12, page.locator('#status').evaluate('(output) => output.value')
+
+
+def stop(page):
+    page.click('#stop')
+    wait_state(page, 'Остановлено.')
+    assert resources(page) == ZERO, 'После остановки остались ресурсы прототипа'
+
+
+def audio_after(page, time):
+    page.wait_for_function('(time) => window.profileProbe.report()?.lastAudio?.time >= time', arg=time)
+    return report(page)['lastAudio']
+
+
+def moving_audio(first, second):
+    a, b = first['controls'], second['controls']
+    assert max(abs(a[name] - b[name]) for name in a) > 1e-4, 'Аудиотраектория перестала меняться'
+
+
+def validate_trajectory(summary):
+    assert summary['issue'] is None, summary['issue']
+    assert summary['audio'] == 'running', 'Аудиоконтекст не работает'
+    assert summary['audioChecks'] > 5, 'Мало наблюдений аудиотраектории'
+    assert summary['maxControlError'] < 1e-8, 'Траектории обоих выходов расходятся на общей шкале'
+    assert summary['audibleSamples'] > 0, 'Анализатор не обнаружил сигнал'
+
+
+def exercise_session(page):
+    start(page)
+    first = audio_after(page, 0.2)
+    moving_audio(first, audio_after(page, first['time'] + 0.25))
+    before = report(page)
+    page.evaluate('window.profileProbe.skipFrames(12)')
+    page.wait_for_function('window.profileProbe.report()?.skippedFrames === 12')
+    skipped = report(page)
+    assert skipped['audioChecks'] > before['audioChecks'], 'Звук остановился на пропущенных кадрах'
     page.click('#update')
     page.wait_for_function('window.profileProbe.report()?.updates === 1')
-    applied = page.evaluate('window.profileProbe.report()')
-    page.wait_for_function('(end) => window.profileProbe.report()?.productionTime >= end', arg=seconds)
-    result = page.evaluate('window.profileProbe.report()')
-    assert result['frames'] > applied['frames'], 'После обновления не было новых кадров'
-    assert result['audibleSamples'] > applied['audibleSamples'], 'Анализатор не обнаружил сигнал после обновления'
-    assert result['audio'] == 'running', 'Аудиоконтекст не продолжил воспроизведение'
-    assert result['activeEnergy'] > initial['activeEnergy'], 'Новые параметры не вступили в силу'
-    assert result['activeFrequency'] > initial['activeFrequency'], 'Частота генератора не изменилась'
-    assert result['audioFrequency'] > initial['audioFrequency'], 'Аудиопараметр частоты не изменился'
-    page.click('#stop')
-    page.wait_for_function("document.querySelector('#status').value === 'Остановлено.'")
-    return {'method': method, 'resolution': '640×360' if quality == 'full' else '384×216', **result}
+    first_after = audio_after(page, report(page)['productionTime'] + 0.08)
+    moving_audio(first_after, audio_after(page, first_after['time'] + 0.25))
+    after = report(page)
+    assert after['frames'] > skipped['frames'] and after['activeEnergy'] > before['activeEnergy']
+    validate_trajectory(after)
+    stop(page)
+    return after
+
+
+def offline_audio(page):
+    render = '''async () => {
+      let timeout;
+      try {
+        return await Promise.race([window.profileProbe.offline(), new Promise((resolve) => {
+          timeout = setTimeout(() => resolve({available: false, reason: 'OfflineAudioContext не завершил рендер'}), 8000);
+        })]);
+      } finally { clearTimeout(timeout); }
+    }'''
+    result = page.evaluate(render)
+    if not result['available']:
+        return result
+    repeated = page.evaluate(render)
+    assert repeated['available'] and repeated['finite'] and result['finite'], (result, repeated)
+    assert max(result['maxStep'], repeated['maxStep']) < 0.01, 'Скачок пробного осциллятора'
+    for window in ('before', 'during', 'after'):
+        assert all(abs(a - b) < 1e-8 for a, b in zip(result[window], repeated[window])), (window, result, repeated)
+    assert all(value > 0 for time in ('before', 'during', 'after') for value in result[time])
+    assert result['before'] != result['after'], 'Обновление не повлияло на записанный аудиосигнал'
+    result['repeatFingerprintMatches'] = result['fingerprint'] == repeated['fingerprint']
+    return result
+
+
+def browser_case(browser, engine, viewport, rate=1):
+    width, height, dpr = VIEWPORTS[viewport]
+    options = {'viewport': {'width': width, 'height': height}, 'device_scale_factor': dpr}
+    if dpr > 1:
+        options['has_touch'] = True
+        if engine != 'firefox':
+            options['is_mobile'] = True
+    context = browser.new_context(**options)
+    page = context.new_page()
+    page.set_default_timeout(12000)
+    session = context.new_cdp_session(page) if engine == 'chromium' else None
+    if session:
+        session.send('Emulation.setCPUThrottlingRate', {'rate': rate})
+    return context, page, session
+
+
+def load(page, url):
+    page.goto(url, wait_until='load')
+    page.wait_for_function('typeof window.profileProbe === "object"')
+    return page.evaluate('''() => ({
+      webgl2: Boolean(document.createElement('canvas').getContext('webgl2')),
+      audioWorklet: Boolean(window.AudioContext && window.AudioWorkletNode),
+      offlineAudio: Boolean(window.OfflineAudioContext),
+      viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio },
+      userAgent: navigator.userAgent,
+    })''')
+
+
+def heap(session):
+    if not session:
+        return None
+    try:
+        return session.send('Runtime.getHeapUsage')
+    except BrowserError:
+        return None
+
+
+def no_backend(context, url):
+    page = context.new_page()
+    page.set_default_timeout(12000)
+    page.add_init_script('''(() => {
+      const original = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(kind, ...args) {
+        return kind === 'webgl2' ? null : original.call(this, kind, ...args);
+      };
+    })();''')
+    try:
+        load(page, url)
+        page.click('#start')
+        if page.evaluate('Boolean(window.AudioContext && window.AudioWorkletNode)'):
+            wait_state(page, 'В этом браузере недоступен WebGL 2.')
+        else:
+            wait_state(page, 'В этом браузере недоступен AudioWorklet.')
+        assert resources(page) == ZERO, 'После отказа backend остались ресурсы'
+    finally:
+        page.close()
+
+    page = context.new_page()
+    page.set_default_timeout(12000)
+    page.add_init_script("Object.defineProperty(window, 'AudioWorkletNode', { value: undefined });")
+    try:
+        load(page, url)
+        page.click('#start')
+        wait_state(page, 'В этом браузере недоступен AudioWorklet.')
+        assert resources(page) == ZERO, 'После отказа AudioWorklet остались ресурсы'
+    finally:
+        page.close()
+
+
+def smoke(browser, engine, url, only_desktop):
+    live = 0
+    for viewport in ('desktop',) if only_desktop else VIEWPORTS:
+        context, page, session = browser_case(browser, engine, viewport)
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        try:
+            capabilities = load(page, url)
+            before = heap(session)
+            offline = offline_audio(page) if viewport == 'desktop' else None
+            no_backend(context, url)
+            if not (capabilities['webgl2'] and capabilities['audioWorklet']):
+                emit(mode='smoke', engine=engine, viewport=viewport, status='unsupported-backend',
+                     capabilities=capabilities, backendUnavailableHandled=True, offline=offline)
+                continue
+            first = exercise_session(page)
+            repeated = exercise_session(page)
+            start(page)
+            lost = page.evaluate('window.profileProbe.loseContext()')
+            if lost:
+                wait_state(page, 'Контекст WebGL потерян.')
+                assert resources(page) == ZERO, 'После потери WebGL остались ресурсы'
+            else:
+                stop(page)
+            assert not errors, errors
+            emit(mode='smoke', engine=engine, viewport=viewport, status='passed', capabilities=capabilities,
+                 offline=offline, contextLoss='passed' if lost else 'unavailable',
+                 heapBefore=before, heapAfter=heap(session), resources=resources(page),
+                 first=first, repeated=repeated, backendUnavailableHandled=True)
+            live += 1
+        finally:
+            context.close()
+    return live
+
+
+def performance_cases(engine, software):
+    if software:
+        return [('desktop', 1, quality, 0) for quality in ('full', 'low')]
+    if engine != 'chromium':
+        return [('desktop', 1, 'full', 0), ('phone-dpr2', 1, 'low', 0)]
+    return (
+        [('desktop', 1, quality, method) for quality in ('full', 'low') for method in range(4)]
+        + [('desktop', rate, 'full', 0) for rate in (2, 4, 6)]
+        + [(phone, 1, 'low', 0) for phone in ('phone-dpr2', 'phone-dpr3')]
+    )
+
+
+def performance(browser, engine, url, args):
+    live = 0
+    for viewport, rate, quality, method in performance_cases(engine, args.software):
+        context, page, session = browser_case(browser, engine, viewport, rate)
+        try:
+            capabilities = load(page, url)
+            if not (capabilities['webgl2'] and capabilities['audioWorklet']):
+                emit(mode='perf', engine=engine, viewport=viewport, cpuRate=rate, status='unsupported-backend', capabilities=capabilities)
+                continue
+            before = heap(session)
+            for run in range(args.repeats):
+                start(page, method, quality)
+                page.wait_for_timeout(args.warmup * 1000)
+                page.evaluate('window.profileProbe.resetMetrics()')
+                page.wait_for_timeout(args.seconds * 1000)
+                result = report(page)
+                validate_trajectory(result)
+                stop(page)
+                emit(mode='perf', engine=engine, viewport=viewport, cpuRate=rate, software=args.software,
+                     resolution='384×216' if quality == 'low' else '640×360', method=method, repeat=run + 1,
+                     status='recorded', capabilities=capabilities, result=result,
+                     heapBefore=before, heapAfter=heap(session), resources=resources(page))
+            live += 1
+        finally:
+            context.close()
+    return live
+
+
+def soak(browser, engine, url, seconds):
+    context, page, session = browser_case(browser, engine, 'desktop')
+    try:
+        capabilities = load(page, url)
+        if not (capabilities['webgl2'] and capabilities['audioWorklet']):
+            emit(mode='soak', engine=engine, status='unsupported-backend', capabilities=capabilities)
+            return 0
+        before = heap(session)
+        start(page)
+        started = monotonic()
+        updates = 0
+        while monotonic() - started < seconds:
+            page.click('#update')
+            updates += 1
+            page.wait_for_function('(updates) => window.profileProbe.report()?.updates >= updates', arg=updates)
+            remaining = seconds - (monotonic() - started)
+            if remaining > 0:
+                page.wait_for_timeout(min(10, remaining) * 1000)
+        elapsed = monotonic() - started
+        result = report(page)
+        validate_trajectory(result)
+        stop(page)
+        emit(mode='soak', engine=engine, status='passed', elapsed=elapsed, capabilities=capabilities,
+             result=result, heapBefore=before, heapAfter=heap(session), resources=resources(page))
+        return 1
+    finally:
+        context.close()
+
+
+def run_matrix(playwright, url, args):
+    live = 0
+    for engine in args.engine:
+        flags = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] if args.software else []
+        try:
+            channel = 'chromium' if engine == 'chromium' and not args.executable else None
+            browser = getattr(playwright, engine).launch(args=flags, channel=channel, executable_path=args.executable, timeout=15000)
+        except BrowserError as error:
+            emit(mode=args.mode, engine=engine, status='browser-unavailable', platform=platform.platform(),
+                 reason=str(error).splitlines()[0], flags=flags, arguments=sys.argv[1:])
+            continue
+        try:
+            emit(mode='environment', engine=engine, version=browser.version, platform=platform.platform(),
+                 python=platform.python_version(), playwright=version('playwright'), flags=flags,
+                 arguments=sys.argv[1:])
+            if args.mode == 'smoke':
+                live += smoke(browser, engine, url, args.desktop_only)
+            elif args.mode == 'perf':
+                live += performance(browser, engine, url, args)
+            else:
+                live += soak(browser, engine, url, args.soak_seconds)
+        finally:
+            browser.close()
+    if args.require_live and not live:
+        raise SystemExit('Ни один браузер не выполнил сценарий с обоими выходами.')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--seconds', default=4, type=float, help='Секунды генерации в каждом прогоне')
-    parser.add_argument('--software', action='store_true', help='Использовать SwiftShader')
+    parser.add_argument('--mode', choices=['smoke', 'perf', 'soak'], default='smoke')
+    parser.add_argument('--engine', action='append', choices=['chromium', 'firefox', 'webkit'])
+    parser.add_argument('--seconds', default=2, type=float, help='Длительность измеряемого окна')
+    parser.add_argument('--warmup', default=0.5, type=float, help='Прогрев перед измерением')
+    parser.add_argument('--repeats', default=2, type=int, help='Число измерений каждого сценария')
+    parser.add_argument('--soak-seconds', default=60, type=float, help='Длительность реального прогона')
+    parser.add_argument('--software', action='store_true', help='Использовать SwiftShader в Chromium')
+    parser.add_argument('--desktop-only', action='store_true', help='Один размер для обязательной проверки CI')
+    parser.add_argument('--require-live', action='store_true', help='Вернуть ошибку, если ни один браузер не вывел графику и звук')
     parser.add_argument('--executable', help='Путь к установленному Chromium или Chrome')
-    arguments = parser.parse_args()
-    if arguments.seconds < 2:
-        parser.error('Для проверки до и после обновления нужно не меньше двух секунд.')
+    args = parser.parse_args()
+    args.engine = args.engine or (['chromium'] if args.software or args.executable else ['chromium', 'firefox', 'webkit'])
+    if (args.software or args.executable) and args.engine != ['chromium']:
+        parser.error('Для SwiftShader или пути к Chrome выбери Chromium.')
+    if (not all(isfinite(value) for value in (args.seconds, args.warmup, args.soak_seconds))
+            or args.seconds <= 0 or args.warmup < 0 or args.repeats < 1 or args.soak_seconds <= 0):
+        parser.error('Длительности и число повторов должны задавать непустое измерение.')
     root = Path(__file__).resolve().parent
     handler = partial(QuietHandler, directory=root)
     with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
@@ -53,18 +346,7 @@ def main():
         thread.start()
         try:
             with sync_playwright() as playwright:
-                flags = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] if arguments.software else []
-                browser = playwright.chromium.launch(args=flags, executable_path=arguments.executable)
-                page = browser.new_page()
-                errors = []
-                page.on('pageerror', lambda error: errors.append(str(error)))
-                page.goto(f'http://127.0.0.1:{server.server_port}/')
-                print(f'Chromium {browser.version}', flush=True)
-                for quality in ('full', 'low'):
-                    for method in range(4):
-                        print(json.dumps(measure(page, method, quality, arguments.seconds), ensure_ascii=False), flush=True)
-                assert not errors, errors
-                browser.close()
+                run_matrix(playwright, f'http://127.0.0.1:{server.server_port}/', args)
         finally:
             server.shutdown()
             thread.join()

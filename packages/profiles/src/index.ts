@@ -1,23 +1,18 @@
 import { invalidInput } from '../../core/src/index.js';
-import type { InvalidInput, Result } from '../../core/src/index.js';
+import type { InvalidInput, ProfileFailure, ProfileProgramUnavailable, Result } from '../../core/src/index.js';
 import type { SemanticParameters } from '../../parameters/src/index.js';
 import { PROFILE_IDS } from '../../scenes/src/index.js';
 import type { ProfileId, SceneV1 } from '../../scenes/src/index.js';
+import { validSpatialFrame } from './spatial.js';
+import type { SpatialFrame } from './spatial.js';
+
+export type { Position3, SpatialFeature, SpatialFrame } from './spatial.js';
 
 export interface ProfileSample {
   readonly sessionSeconds: number;
   readonly seed: number;
   readonly effective: SemanticParameters;
-}
-
-// Координаты центра [-1, 1], остальные безразмерные значения [0, 1].
-export interface SpatialFrame {
-  readonly centerX: number;
-  readonly centerY: number;
-  readonly spread: number;
-  readonly depth: number;
-  readonly activity: number;
-  readonly pulse: number;
+  readonly phases?: Readonly<Record<string, number>>;
 }
 
 export interface ProfileDefinition {
@@ -38,11 +33,21 @@ export interface ProfilePlan {
 
 export type ProfileRegistrationError = InvalidInput | { readonly code: 'duplicate-profile' };
 export type ProfileResolutionError = { readonly code: 'profile-unavailable' };
+export type ProfilePlanError = ProfileResolutionError | ProfileFailure | ProfileProgramUnavailable;
+
+export interface ProgramAvailability {
+  readonly graphics: (id: string) => boolean;
+  readonly audio: (id: string) => boolean;
+}
+
+export type RegisteredProfile = Omit<ProfileDefinition, 'sample'> & {
+  sample(input: ProfileSample): Result<SpatialFrame, ProfileFailure>;
+};
 
 export interface ProfileRegistry {
   register(definition: ProfileDefinition): Result<void, ProfileRegistrationError>;
-  resolve(id: ProfileId): Result<ProfileDefinition, ProfileResolutionError>;
-  plan(scene: SceneV1): Result<ProfilePlan, ProfileResolutionError>;
+  resolve(id: ProfileId): Result<RegisteredProfile, ProfileResolutionError>;
+  plan(scene: SceneV1): Result<ProfilePlan, ProfilePlanError>;
 }
 
 export function deriveSeed(seed: number, label: string): number {
@@ -60,10 +65,12 @@ export function interpolate(from: number, to: number, progress: number): number 
   return from + (to - from) * smooth;
 }
 
-export function createProfileRegistry(): ProfileRegistry {
-  const definitions = new Map<ProfileId, ProfileDefinition>();
+const programIdentifier = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/;
 
-  function resolve(id: ProfileId): Result<ProfileDefinition, ProfileResolutionError> {
+export function createProfileRegistry(available: ProgramAvailability): ProfileRegistry {
+  const definitions = new Map<ProfileId, RegisteredProfile>();
+
+  function resolve(id: ProfileId): Result<RegisteredProfile, ProfileResolutionError> {
     const definition = definitions.get(id);
     if (!definition) return { ok: false, error: { code: 'profile-unavailable' } };
     return { ok: true, value: definition };
@@ -71,19 +78,54 @@ export function createProfileRegistry(): ProfileRegistry {
 
   return {
     register(definition) {
-      const { id, revision, programs, sample } = definition;
-      if (!PROFILE_IDS.includes(id)) return invalidInput('$.id', 'unknown-profile');
-      if (!Number.isSafeInteger(revision) || revision < 1) return invalidInput('$.revision', 'invalid-version');
-      if (definitions.has(id)) return { ok: false, error: { code: 'duplicate-profile' } };
-      const handles = Object.freeze({ graphics: programs.graphics, audio: programs.audio });
-      definitions.set(id, Object.freeze({ id, revision, programs: handles, sample }));
-      return { ok: true, value: undefined };
+      try {
+        if (!definition || typeof definition !== 'object') return invalidInput('$', 'expected-record');
+        const { id, revision, programs, sample } = definition;
+        if (!PROFILE_IDS.includes(id)) return invalidInput('$.id', 'unknown-profile');
+        if (!Number.isSafeInteger(revision) || revision < 1) return invalidInput('$.revision', 'invalid-version');
+        if (definitions.has(id)) return { ok: false, error: { code: 'duplicate-profile' } };
+        if (!programs || typeof programs !== 'object') return invalidInput('$.programs', 'expected-record');
+        const handles = Object.freeze({ graphics: programs.graphics, audio: programs.audio });
+        for (const output of ['graphics', 'audio'] as const) {
+          const handle = handles[output];
+          if (typeof handle !== 'string' || handle.length > 128 || handle !== handle.trim() || !programIdentifier.test(handle)) {
+            return invalidInput(`$.programs.${output}`, 'invalid-program-id');
+          }
+        }
+        if (typeof sample !== 'function') return invalidInput('$.sample', 'expected-function');
+        const registered: RegisteredProfile = {
+          id, revision, programs: handles,
+          sample(input) {
+            try {
+              const frame = sample(input);
+              if (validSpatialFrame(frame)) return { ok: true, value: frame };
+            } catch {
+              return { ok: false, error: { code: 'profile-failed', phase: 'sample', reason: 'exception' } };
+            }
+            return { ok: false, error: { code: 'profile-failed', phase: 'sample', reason: 'invalid-frame' } };
+          },
+        };
+        definitions.set(id, Object.freeze(registered));
+        return { ok: true, value: undefined };
+      } catch {
+        return invalidInput('$', 'unreadable-record');
+      }
     },
     resolve,
     plan(scene) {
       const result = resolve(scene.context.profile);
       if (!result.ok) return result;
       const { id, revision, programs } = result.value;
+      try {
+        for (const output of ['graphics', 'audio'] as const) {
+          const programId = programs[output];
+          if (!available[output](programId)) {
+            return { ok: false, error: { code: 'profile-program-unavailable', output, programId } };
+          }
+        }
+      } catch {
+        return { ok: false, error: { code: 'profile-failed', phase: 'prepare' } };
+      }
       const label = `${id}/${revision}`;
       return {
         ok: true,

@@ -30,3 +30,11 @@ jobs:
         run: npm ci
       - name: Check the graph and contracts
         run: npm test
+      - name: Проверить браузерный прототип
+        timeout-minutes: 8
+        run: |
+          python3 -m venv "$RUNNER_TEMP/sense-playwright"
+          "$RUNNER_TEMP/sense-playwright/bin/python" -m pip install -r ../../examples/profile-prototype/requirements.txt
+          "$RUNNER_TEMP/sense-playwright/bin/python" -m playwright install --with-deps chromium firefox webkit
+          "$RUNNER_TEMP/sense-playwright/bin/python" ../../examples/profile-prototype/benchmark.py --mode smoke --engine chromium --software --desktop-only --require-live
+          "$RUNNER_TEMP/sense-playwright/bin/python" ../../examples/profile-prototype/benchmark.py --mode smoke --engine firefox --engine webkit --desktop-only

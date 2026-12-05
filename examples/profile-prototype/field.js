@@ -111,9 +111,16 @@ export function createField(canvas) {
   const uniform = Object.fromEntries(names.map((name) => [name, gl.getUniformLocation(program, `u${name}`)]));
   const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
   const debug = gl.getExtension('WEBGL_debug_renderer_info');
+  const loss = gl.getExtension('WEBGL_lose_context');
   let query = null;
 
   return {
+    features: { gpuTimer: Boolean(timer), contextLoss: Boolean(loss) },
+    loseContext() {
+      if (!loss) return false;
+      loss.loseContext();
+      return true;
+    },
     renderer: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
     draw(time, frame, seed, mode) {
       let gpuMs = null;
@@ -144,8 +151,10 @@ export function createField(canvas) {
     dispose() {
       if (query) gl.deleteQuery(query);
       gl.deleteProgram(program);
-      gl.clearColor(0, 0, 0, 1);
-      gl.clear(gl.COLOR_BUFFER_BIT);
+      if (!gl.isContextLost()) {
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
     },
   };
 }

@@ -1,11 +1,12 @@
-import type { InvalidInput, UnsupportedVersion } from '../../../packages/core/src/index.js';
+import type { InvalidInput, ProfileFailure, ProfileProgramUnavailable, UnsupportedVersion } from '../../../packages/core/src/index.js';
 export type { Result } from '../../../packages/core/src/index.js';
 
 export type EngineError =
   | InvalidInput
   | UnsupportedVersion
   | { readonly code: 'profile-unavailable' }
-  | { readonly code: 'profile-failed'; readonly phase: 'prepare' | 'sample' }
+  | ProfileFailure
+  | ProfileProgramUnavailable
   | { readonly code: 'unsupported-device'; readonly reason?: 'shared-memory-unavailable' }
   | { readonly code: 'duplicate-profile' }
   | { readonly code: 'startup-timeout' | 'update-timeout' }

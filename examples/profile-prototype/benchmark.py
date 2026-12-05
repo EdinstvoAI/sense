@@ -172,6 +172,59 @@ def check_program_failure(context, url):
         page.close()
 
 
+def check_context_loss_during_start(context, url):
+    results = []
+    for stage in ('resume', 'addModule'):
+        page = context.new_page()
+        page.set_default_timeout(12000)
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        try:
+            load(page, url)
+            available = page.evaluate('''() => Boolean(document.querySelector('canvas')
+                .getContext('webgl2')?.getExtension('WEBGL_lose_context'))''')
+            if not available:
+                results.append({'stage': stage, 'status': 'unsupported-backend'})
+                continue
+            page.evaluate('''(stage) => {
+              const NativeContext = window.AudioContext;
+              const NativeNode = window.AudioWorkletNode;
+              const gate = { audio: null, release: null, loads: 0, nodes: 0 };
+              const suspend = () => new Promise((resolve) => { gate.release = resolve; });
+              window.AudioContext = class extends NativeContext {
+                constructor() { super(); gate.audio = this; }
+                resume() { return stage === 'resume' ? suspend() : super.resume(); }
+                get audioWorklet() {
+                  return { addModule: () => { gate.loads += 1; return suspend(); } };
+                }
+              };
+              window.AudioWorkletNode = class extends NativeNode {
+                constructor(...args) { gate.nodes += 1; super(...args); }
+              };
+              window.lossGate = gate;
+            }''', stage)
+            page.click('#start')
+            page.wait_for_function('window.lossGate.release !== null', polling=50)
+            assert resources(page) == {**ZERO, 'contexts': 1, 'fields': 1}
+            page.evaluate("document.querySelector('canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()")
+            message = 'Контекст WebGL потерян. Перезагрузите страницу для нового запуска.'
+            wait_state(page, message)
+            assert resources(page) == ZERO, 'После потери WebGL до завершения подготовки остались ресурсы'
+            late = page.evaluate('''async () => {
+              window.lossGate.release();
+              await new Promise((resolve) => setTimeout(resolve, 0));
+              return { loads: window.lossGate.loads, nodes: window.lossGate.nodes, audio: window.lossGate.audio.state };
+            }''')
+            assert late == {'loads': int(stage == 'addModule'), 'nodes': 0, 'audio': 'closed'}, late
+            assert resources(page) == ZERO and report(page) is None and not errors
+            assert page.locator('#start').is_disabled() and page.locator('#update').is_disabled() and page.locator('#stop').is_disabled()
+            assert page.locator('#status').evaluate('(output) => output.value') == message
+            results.append({'stage': stage, 'status': 'passed'})
+        finally:
+            page.close()
+    return results
+
+
 def check_offline_timeout(context, url):
     page = context.new_page()
     try:
@@ -284,9 +337,12 @@ def smoke(browser, engine, url, only_desktop):
                 continue
             stage = 'просроченные и потерянные ACK'
             deadlines = check_deadlines(page) if viewport == 'desktop' else None
+            loss_during_start = None
             if viewport == 'desktop':
                 stage = 'отказ загрузки программы'
                 check_program_failure(context, url)
+                stage = 'потеря WebGL во время асинхронного запуска'
+                loss_during_start = check_context_loss_during_start(context, url)
                 stage = 'отказ AudioWorklet'
                 start(page)
                 page.evaluate('window.profileProbe.injectWorkletFault()')
@@ -310,6 +366,7 @@ def smoke(browser, engine, url, only_desktop):
             assert not errors, errors
             emit(mode='smoke', engine=engine, viewport=viewport, status='passed', capabilities=capabilities,
                  offline=offline, contextLoss='passed-reload' if lost else 'unavailable', deadlines=deadlines,
+                 contextLossDuringStart=loss_during_start,
                  programAndWorkletFaults='passed' if viewport == 'desktop' else None,
                  heapBefore=before, heapAfter=heap(session), resources=resources(page),
                  first=first, repeated=repeated, backendUnavailableHandled=True)

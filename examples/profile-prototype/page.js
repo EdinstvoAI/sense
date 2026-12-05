@@ -12,6 +12,7 @@ const stopButton = document.querySelector('#stop');
 const oscillatorUrl = new URL('./oscillator.js', import.meta.url);
 const resources = { contexts: 0, fields: 0, nodes: 0, frameRequests: 0 };
 let active;
+let preparing;
 let lastReport = null;
 let lost = false;
 let fault = null;
@@ -125,26 +126,57 @@ function receive(session, data) {
   }
 }
 
-async function start() {
+async function releasePreparation(attempt) {
+  if (preparing !== attempt) return;
+  preparing = undefined;
+  const { audio, field, node } = attempt;
+  if (node) { node.port.close(); node.disconnect(); resources.nodes -= 1; }
+  if (field) { field.dispose(); resources.fields -= 1; }
+  if (audio) {
+    if (audio.state !== 'closed') await audio.close();
+    resources.contexts -= 1;
+  }
+}
+
+async function handleContextLoss() {
   if (lost) return;
+  lost = true;
+  startButton.disabled = true;
+  const message = 'Контекст WebGL потерян. Перезагрузите страницу для нового запуска.';
+  const attempt = preparing;
+  if (attempt) await releasePreparation(attempt);
+  else await stop(message);
+  status.value = message;
+}
+
+function canFinishPreparation(attempt) {
+  if (preparing !== attempt) return false;
+  if (!attempt.field.isContextLost()) return true;
+  void handleContextLoss();
+  return false;
+}
+
+async function start() {
+  if (lost || preparing || active) return;
   startButton.disabled = true;
   lastReport = null;
-  let audio;
-  let field;
-  let node;
+  const attempt = {};
+  preparing = attempt;
   try {
     if (!globalThis.AudioContext || !globalThis.AudioWorkletNode) throw new Error('В этом браузере недоступен AudioWorklet.');
     sizeCanvas();
-    field = createField(canvas);
+    const field = attempt.field = createField(canvas);
     resources.fields += 1;
-    audio = new AudioContext();
+    const audio = attempt.audio = new AudioContext();
     resources.contexts += 1;
     await audio.resume();
+    if (!canFinishPreparation(attempt)) return;
     if (!audio.audioWorklet) throw new Error('У аудиоконтекста нет доступа к AudioWorklet.');
     await audio.audioWorklet.addModule(oscillatorUrl);
+    if (!canFinishPreparation(attempt)) return;
     const epoch = audio.currentTime + 0.1;
     const initial = initialTrajectory(probePlan.spatialSeed, base);
-    node = new AudioWorkletNode(audio, 'profile-oscillator', {
+    const node = attempt.node = new AudioWorkletNode(audio, 'profile-oscillator', {
       numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { initial, epoch },
     });
     resources.nodes += 1;
@@ -165,10 +197,11 @@ async function start() {
     stopButton.disabled = false;
     status.value = 'Звук и графика запущены.';
     requestFrame(session);
+    preparing = undefined;
   } catch (error) {
-    if (node) { node.port.close(); node.disconnect(); resources.nodes -= 1; }
-    if (field) { field.dispose(); resources.fields -= 1; }
-    if (audio) { await audio.close(); resources.contexts -= 1; }
+    if (preparing !== attempt) return;
+    await releasePreparation(attempt);
+    if (lost) return;
     startButton.disabled = false;
     status.value = error instanceof Error ? error.message : 'Не удалось запустить прототип.';
   }
@@ -258,8 +291,7 @@ stopButton.addEventListener('click', () => { void stop(); });
 quality.addEventListener('change', sizeCanvas);
 canvas.addEventListener('webglcontextlost', (event) => {
   event.preventDefault();
-  lost = true;
-  void stop('Контекст WebGL потерян. Перезагрузите страницу для нового запуска.');
+  void handleContextLoss();
 });
 window.profileProbe = {
   report: () => report(active),

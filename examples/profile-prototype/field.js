@@ -116,6 +116,7 @@ export function createField(canvas) {
 
   return {
     features: { gpuTimer: Boolean(timer), contextLoss: Boolean(loss) },
+    isContextLost: () => gl.isContextLost(),
     loseContext() {
       if (!loss) return false;
       loss.loseContext();

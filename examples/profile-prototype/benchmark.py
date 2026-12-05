@@ -189,11 +189,12 @@ def check_context_loss_during_start(context, url):
             page.evaluate('''(stage) => {
               const NativeContext = window.AudioContext;
               const NativeNode = window.AudioWorkletNode;
-              const gate = { audio: null, release: null, loads: 0, nodes: 0 };
+              const gate = { audio: null, release: null, loads: 0, nodes: 0, closes: 0 };
               const suspend = () => new Promise((resolve) => { gate.release = resolve; });
               window.AudioContext = class extends NativeContext {
                 constructor() { super(); gate.audio = this; }
                 resume() { return stage === 'resume' ? suspend() : super.resume(); }
+                close() { gate.closes += 1; return super.close(); }
                 get audioWorklet() {
                   return { addModule: () => { gate.loads += 1; return suspend(); } };
                 }
@@ -210,12 +211,14 @@ def check_context_loss_during_start(context, url):
             message = 'Контекст WebGL потерян. Перезагрузите страницу для нового запуска.'
             wait_state(page, message)
             assert resources(page) == ZERO, 'После потери WebGL до завершения подготовки остались ресурсы'
+            page.wait_for_function("window.lossGate.audio.state === 'closed'", polling=50)
             late = page.evaluate('''async () => {
               window.lossGate.release();
               await new Promise((resolve) => setTimeout(resolve, 0));
-              return { loads: window.lossGate.loads, nodes: window.lossGate.nodes, audio: window.lossGate.audio.state };
+              return { loads: window.lossGate.loads, nodes: window.lossGate.nodes,
+                closes: window.lossGate.closes, audio: window.lossGate.audio.state };
             }''')
-            assert late == {'loads': int(stage == 'addModule'), 'nodes': 0, 'audio': 'closed'}, late
+            assert late == {'loads': int(stage == 'addModule'), 'nodes': 0, 'closes': 1, 'audio': 'closed'}, late
             assert resources(page) == ZERO and report(page) is None and not errors
             assert page.locator('#start').is_disabled() and page.locator('#update').is_disabled() and page.locator('#stop').is_disabled()
             assert page.locator('#status').evaluate('(output) => output.value') == message

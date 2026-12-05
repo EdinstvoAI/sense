@@ -345,8 +345,6 @@ def smoke(browser, engine, url, only_desktop):
             if viewport == 'desktop':
                 stage = 'отказ загрузки программы'
                 check_program_failure(context, url)
-                stage = 'потеря WebGL во время асинхронного запуска'
-                loss_during_start = check_context_loss_during_start(context, url)
                 stage = 'отказ AudioWorklet'
                 start(page)
                 page.evaluate('window.profileProbe.injectWorkletFault()')
@@ -368,11 +366,18 @@ def smoke(browser, engine, url, only_desktop):
             else:
                 stop(page)
             assert not errors, errors
+            finished_resources = resources(page)
+            after = heap(session)
+            # В WebKit принудительная потеря контекста может затронуть другую страницу того же процесса.
+            page.close()
+            if viewport == 'desktop':
+                stage = 'потеря WebGL во время асинхронного запуска'
+                loss_during_start = check_context_loss_during_start(context, url)
             emit(mode='smoke', engine=engine, viewport=viewport, status='passed', capabilities=capabilities,
                  offline=offline, contextLoss='passed-reload' if lost else 'unavailable', deadlines=deadlines,
                  contextLossDuringStart=loss_during_start,
                  programAndWorkletFaults='passed' if viewport == 'desktop' else None,
-                 heapBefore=before, heapAfter=heap(session), resources=resources(page),
+                 heapBefore=before, heapAfter=after, resources=finished_resources,
                  first=first, repeated=repeated, backendUnavailableHandled=True)
             live += 1
         except (BrowserError, AssertionError) as error:

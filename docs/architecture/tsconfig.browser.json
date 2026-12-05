@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.neutral.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM"]
+  },
+  "files": ["contracts/sdk.ts", "contracts/sdk.test.ts"]
+}

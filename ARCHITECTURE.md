@@ -156,13 +156,11 @@ sequenceDiagram
 
 ## Проверки
 
-Проверка проекта архитектуры из корня репозитория с TypeScript, установленным через npm:
+GitHub Actions запускает проверку графа, модели и обе компиляции TypeScript на PR в `dev` и после пуша в `dev`. Для локального запуска используй версию Node.js из [`.node-version`](docs/architecture/.node-version) и выполни команды из корня репозитория.
 
 ```sh
-NODE_PATH="$(npm root -g)" node docs/architecture/check.cjs
-NODE_PATH="$(npm root -g)" node --test docs/architecture/*.test.cjs
-tsc -p docs/architecture/tsconfig.neutral.json
-tsc -p docs/architecture/tsconfig.browser.json
+npm --prefix docs/architecture ci
+npm --prefix docs/architecture test
 ```
 
 Далее при реализации должны проходить следующие сценарии.

@@ -1,0 +1,10 @@
+{
+  "name": "@edinstvo-sense/architecture-checks",
+  "private": true,
+  "scripts": {
+    "test": "node check.cjs && node --test *.test.cjs && tsc -p tsconfig.neutral.json && tsc -p tsconfig.browser.json"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3"
+  }
+}

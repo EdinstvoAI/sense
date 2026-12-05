@@ -3,19 +3,19 @@ const { test } = require('node:test');
 const { checkGraph, checkContract } = require('./check.cjs');
 const graph = require('./dependencies.json');
 
-test('Engine cannot gain a UI dependency by declaring a new graph node', () => {
-  assert.throws(() => checkGraph({ ...graph, lit: [], core: ['lit'] }), /Forbidden edge|Unknown package/);
+test('Новый узел графа не разрешает движку зависеть от UI', () => {
+  assert.throws(() => checkGraph({ ...graph, lit: [], core: ['lit'] }), /Запрещённая зависимость|Неизвестный пакет/);
 });
 
-test('Engine cannot depend on Studio even though Studio is a known graph node', () => {
-  assert.throws(() => checkGraph({ ...graph, core: ['studio'] }), /Forbidden edge/);
+test('Движок не может зависеть от Studio через граф импортов', () => {
+  assert.throws(() => checkGraph({ ...graph, core: ['studio'] }), /Запрещённая зависимость/);
 });
 
-test('type-only references with comments cannot bypass dependency checks', () => {
-  assert.throws(() => checkContract(graph, 'core', "export type TestEdge = import /* type */ ('./runtime.js').SessionStart;"), /use only/);
+test('Комментарий внутри импорта типа не обходит проверку зависимостей', () => {
+  assert.throws(() => checkContract(graph, 'core', "export type TestEdge = import /* type */ ('./runtime.js').SessionStart;"), /допускает только/);
 });
 
-test('other module reference forms cannot bypass dependency checks', () => {
+test('Запрещённые формы ссылок на модули отклоняются', () => {
   for (const source of [
     "import Backend = require('./runtime.js');",
     "const module = import /* dynamic */ ('./runtime.js');",
@@ -25,11 +25,11 @@ test('other module reference forms cannot bypass dependency checks', () => {
     "const module = require('./runtime.js');",
     "/** @import { SessionStart } from './runtime.js' */\nexport type Value = string;",
   ]) {
-    assert.throws(() => checkContract(graph, 'core', source), /use only|undeclared import/, source);
+    assert.throws(() => checkContract(graph, 'core', source), /допускает только|необъявленный импорт/, source);
   }
 });
 
-test('declared local type imports and re-exports are accepted', () => {
+test('Разрешённые локальные импорты и реэкспорты типов проходят проверку', () => {
   assert.doesNotThrow(() => checkContract(graph, 'sdk', `
     import type {
       EngineState,

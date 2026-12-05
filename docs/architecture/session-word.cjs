@@ -1,4 +1,4 @@
-// Architecture model. All competing transitions CAS the same word for a session revision.
+// Модель архитектуры. Все конкурирующие операции выполняют CAS над одним словом ревизии.
 const phase = Object.freeze({ pending: 0, authorized: 1, started: 2, cancelled: 3, interrupted: 4 });
 const sequenceMask = (1n << 30n) - 1n;
 

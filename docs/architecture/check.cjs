@@ -2,7 +2,7 @@ const { readFileSync, readdirSync } = require('node:fs');
 const { join } = require('node:path');
 const ts = require('typescript');
 
-// The manifest declares selected edges. This policy independently limits them.
+// Манифест перечисляет зависимости, а правила пакетов ограничивают допустимые связи.
 const allowedDependencies = new Map([
   ['core', []],
   ['parameters', ['core']],
@@ -17,22 +17,22 @@ const allowedDependencies = new Map([
 function checkGraph(graph) {
   for (const [module, dependencies] of Object.entries(graph)) {
     const allowed = allowedDependencies.get(module);
-    if (!allowed) throw new Error(`Unknown package: ${module}`);
+    if (!allowed) throw new Error(`Неизвестный пакет ${module}`);
     if (!Array.isArray(dependencies) || new Set(dependencies).size !== dependencies.length) {
-      throw new Error(`Invalid dependency list: ${module}`);
+      throw new Error(`Некорректный список зависимостей пакета ${module}`);
     }
     for (const dependency of dependencies) {
-      if (!allowed.includes(dependency)) throw new Error(`Forbidden edge: ${module} → ${dependency}`);
+      if (!allowed.includes(dependency)) throw new Error(`Запрещённая зависимость ${module} → ${dependency}`);
     }
   }
   for (const module of allowedDependencies.keys()) {
-    if (!Object.hasOwn(graph, module)) throw new Error(`Missing package: ${module}`);
+    if (!Object.hasOwn(graph, module)) throw new Error(`В графе отсутствует пакет ${module}`);
   }
 
   const visited = new Set();
   const visiting = new Set();
   function visit(module) {
-    if (visiting.has(module)) throw new Error(`Import cycle through ${module}`);
+    if (visiting.has(module)) throw new Error(`Циклический импорт через пакет ${module}`);
     if (visited.has(module)) return;
     visiting.add(module);
     for (const dependency of graph[module]) visit(dependency);
@@ -44,9 +44,9 @@ function checkGraph(graph) {
 }
 
 function checkContract(graph, module, source) {
-  if (!Object.hasOwn(graph, module)) throw new Error(`Unknown contract: ${module}`);
+  if (!Object.hasOwn(graph, module)) throw new Error(`Неизвестный контракт ${module}`);
   const file = ts.createSourceFile(`${module}.ts`, source, ts.ScriptTarget.Latest, true);
-  const importError = `${module}: use only named, top-level relative type imports and re-exports`;
+  const importError = `Контракт ${module} допускает только именованные относительные импорты и реэкспорты типов верхнего уровня`;
   if (file.referencedFiles.length || file.typeReferenceDirectives.length || file.libReferenceDirectives.length) {
     throw new Error(importError);
   }
@@ -71,7 +71,7 @@ function checkContract(graph, module, source) {
       }
       const target = /^\.\/([a-z]+)\.js$/.exec(specifier.text)?.[1];
       if (!target || !graph[module].includes(target)) {
-        throw new Error(`${module}: undeclared import ${specifier.text}`);
+        throw new Error(`В контракте ${module} обнаружен необъявленный импорт ${specifier.text}`);
       }
     } else if (ts.isImportTypeNode(node) || ts.isImportEqualsDeclaration(node)
       || (ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name))

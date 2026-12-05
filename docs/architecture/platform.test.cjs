@@ -11,7 +11,7 @@ const config = ts.getParsedCommandLineOfConfigFile(
   { ...ts.sys, onUnRecoverableConfigFileDiagnostic: (diagnostic) => assert.fail(diagnostic.messageText) },
 );
 
-test('neutral contracts compile while browser and Node ambient globals are rejected', (context) => {
+test('Нейтральные контракты компилируются без глобальных типов браузера и Node.js', (context) => {
   const temp = mkdtempSync(join(tmpdir(), 'sense-platform-'));
   context.after(() => rmSync(temp, { recursive: true, force: true }));
   const fixture = join(temp, 'forbidden-globals.ts');

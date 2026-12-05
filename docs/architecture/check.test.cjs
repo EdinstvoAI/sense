@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
+const { resolve } = require('node:path');
 const { test } = require('node:test');
-const { checkGraph, checkContract } = require('./check.cjs');
+const { checkGraph, checkContract, checkPackageSource } = require('./check.cjs');
 const graph = require('./dependencies.json');
 
 test('Новый узел графа не разрешает движку зависеть от UI', () => {
@@ -43,4 +44,52 @@ test('Контракт может брать типы из исходников 
     "export type { SemanticContextV1 } from '../../../packages/scenes/src/index.js';"));
   assert.throws(() => checkContract(graph, 'core',
     "export type { SemanticContextV1 } from '../../../packages/scenes/src/index.js';"), /необъявленный импорт/);
+});
+
+const sourceFile = (name, nested = 'index.ts') => resolve(__dirname, '../..', 'packages', name, 'src', nested);
+
+test('Реэкспорт типа из scenes в исходнике core отклоняется как обратная зависимость', () => {
+  assert.throws(() => checkPackageSource(graph, 'core', sourceFile('core'),
+    "export type { SemanticContextV1 } from '../../scenes/src/index.js';"), /запрещена зависимость/);
+});
+
+test('Запрещённое ребро в исходниках обнаруживается в типовых и динамических импортах', () => {
+  const file = sourceFile('core', 'internal/value.ts');
+  for (const source of [
+    "export type Context = import /* тип */ ('../../../scenes/src/index.js').SemanticContextV1;",
+    "export const load = () => import /* модуль */ (`../../../scenes/src/index.js`);",
+  ]) {
+    assert.throws(() => checkPackageSource(graph, 'core', file, source), /запрещена зависимость/);
+  }
+});
+
+test('Импорт внутреннего файла соседнего пакета запрещён даже при разрешённом ребре', () => {
+  assert.throws(() => checkPackageSource(graph, 'parameters', sourceFile('parameters'),
+    "export * from '../../core/src/internal/value.js';"), /запрещена зависимость/);
+});
+
+test('Нейтральные исходники отклоняют внешние импорты и обходы через CommonJS, директивы и объявления', () => {
+  for (const [source, diagnostic] of [
+    ["import type { Buffer } from 'node:buffer';", /запрещён внешний импорт/],
+    ["export * from 'lit';", /запрещён внешний импорт/],
+    ["export const load = (path: string) => import(path);", /строковый литерал/],
+    ["import fs = require('node:fs');", /запрещены CommonJS/],
+    ["export const fs = require('node:fs');", /запрещены CommonJS/],
+    ['/// <reference lib="dom" />\nexport {};', /запрещены директивы/],
+    ['declare const window: unknown;', /запрещены CommonJS и внешние объявления/],
+    ["/** @import { SemanticContextV1 } from '../../scenes/src/index.js' */\nexport type Value = string;", /внешние объявления/],
+  ]) {
+    assert.throws(() => checkPackageSource(graph, 'core', sourceFile('core'), source), diagnostic, source);
+  }
+});
+
+test('Разрешённая точка входа пакета принимается в статических, типовых и динамических импортах', () => {
+  const source = `
+    import { invalidInput } from '../../core/src/index.js';
+    export type { Result } from '../../core/src/index.js';
+    export type Error = import('../../core/src/index.js').InvalidInput;
+    export const load = () => import('../../core/src/index.js');
+    export { invalidInput } from './internal/value.js';
+  `;
+  assert.doesNotThrow(() => checkPackageSource(graph, 'scenes', sourceFile('scenes'), source));
 });

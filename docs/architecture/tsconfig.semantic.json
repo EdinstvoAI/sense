@@ -6,5 +6,6 @@
     "rootDir": "../../packages",
     "outDir": ".generated"
   },
-  "files": ["../../packages/scenes/src/index.ts"]
+  "files": [],
+  "include": ["../../packages/core/src/**/*", "../../packages/parameters/src/**/*", "../../packages/scenes/src/**/*"]
 }

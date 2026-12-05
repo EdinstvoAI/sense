@@ -1,5 +1,5 @@
 const { readFileSync, readdirSync } = require('node:fs');
-const { join } = require('node:path');
+const { dirname, isAbsolute, join, relative, resolve, sep } = require('node:path');
 const ts = require('typescript');
 
 // Манифест перечисляет зависимости, а правила пакетов ограничивают допустимые связи.
@@ -15,6 +15,11 @@ const allowedDependencies = new Map([
 ]);
 
 const sourceBackedContracts = new Set(['core', 'parameters', 'scenes']);
+const packagesDirectory = resolve(__dirname, '../..', 'packages');
+
+function hasReferences(file) {
+  return file.referencedFiles.length || file.typeReferenceDirectives.length || file.libReferenceDirectives.length;
+}
 
 function checkGraph(graph) {
   for (const [module, dependencies] of Object.entries(graph)) {
@@ -49,7 +54,7 @@ function checkContract(graph, module, source) {
   if (!Object.hasOwn(graph, module)) throw new Error(`Неизвестный контракт ${module}`);
   const file = ts.createSourceFile(`${module}.ts`, source, ts.ScriptTarget.Latest, true);
   const importError = `Контракт ${module} допускает только именованные относительные импорты и реэкспорты типов верхнего уровня`;
-  if (file.referencedFiles.length || file.typeReferenceDirectives.length || file.libReferenceDirectives.length) {
+  if (hasReferences(file)) {
     throw new Error(importError);
   }
   for (const statement of file.statements) {
@@ -89,6 +94,58 @@ function checkContract(graph, module, source) {
   visit(file);
 }
 
+function checkPackageSource(graph, module, filename, source) {
+  const file = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true);
+  const sourceDirectory = join(packagesDirectory, module, 'src');
+  const location = `${module}/${relative(sourceDirectory, filename)}`;
+  if (hasReferences(file)) throw new Error(`В исходнике ${location} запрещены директивы reference`);
+
+  function checkSpecifier(specifier) {
+    if (!specifier || !ts.isStringLiteralLike(specifier)) {
+      throw new Error(`В исходнике ${location} импорт должен указывать строковый литерал`);
+    }
+    const request = specifier.text;
+    if (!/^\.\.?\//.test(request) || !request.endsWith('.js') || request.includes('\\')) {
+      throw new Error(`В исходнике ${location} запрещён внешний импорт ${request}`);
+    }
+
+    const target = resolve(dirname(filename), request);
+    const localPath = relative(sourceDirectory, target);
+    if (!isAbsolute(localPath) && localPath !== '..' && !localPath.startsWith(`..${sep}`)) return;
+    const allowed = graph[module].some((dependency) => target === join(packagesDirectory, dependency, 'src', 'index.js'));
+    if (!allowed) throw new Error(`В исходнике ${location} запрещена зависимость ${request}`);
+  }
+
+  function visit(node) {
+    if (ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier)) {
+      checkSpecifier(node.moduleSpecifier);
+    } else if (ts.isImportTypeNode(node)) {
+      checkSpecifier(ts.isLiteralTypeNode(node.argument) ? node.argument.literal : undefined);
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      checkSpecifier(node.arguments[0]);
+    } else if (ts.isImportEqualsDeclaration(node) || node.kind === ts.SyntaxKind.DeclareKeyword
+      || (ts.isIdentifier(node) && node.text === 'require') || ts.getJSDocTags(node).some(ts.isJSDocImportTag)) {
+      throw new Error(`В исходнике ${location} запрещены CommonJS и внешние объявления`);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+}
+
+function checkPackageDirectory(graph, module, directory) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const file = join(directory, entry.name);
+    if (entry.isSymbolicLink()) throw new Error(`В исходниках пакета ${module} запрещена символическая ссылка ${entry.name}`);
+    if (entry.isDirectory()) checkPackageDirectory(graph, module, file);
+    if (entry.isFile() && /\.[cm]?jsx?$/.test(entry.name)) {
+      throw new Error(`В пакете ${module} исходник ${entry.name} должен быть написан на TypeScript`);
+    }
+    if (entry.isFile() && /\.[cm]?tsx?$/.test(entry.name)) {
+      checkPackageSource(graph, module, file, readFileSync(file, 'utf8'));
+    }
+  }
+}
+
 if (require.main === module) {
   const graph = JSON.parse(readFileSync(join(__dirname, 'dependencies.json'), 'utf8'));
   const order = checkGraph(graph);
@@ -97,7 +154,10 @@ if (require.main === module) {
     if (!file.endsWith('.ts') || file.endsWith('.test.ts')) continue;
     checkContract(graph, file.slice(0, -3), readFileSync(join(directory, file), 'utf8'));
   }
+  for (const module of sourceBackedContracts) {
+    checkPackageDirectory(graph, module, join(packagesDirectory, module, 'src'));
+  }
   console.log('Порядок зависимостей:', order.join(' → '));
 }
 
-module.exports = { checkGraph, checkContract };
+module.exports = { checkGraph, checkContract, checkPackageSource };

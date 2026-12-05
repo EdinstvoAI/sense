@@ -39,3 +39,22 @@ const unknownVersion: SceneV1 = { ...scene, version: 2 };
 engine.snapshot().state = 'running';
 // @ts-expect-error Публичный SDK закрывает доступ к объектам адаптеров.
 engine.graphics.draw(0);
+
+// Оба метода SDK сохраняют детали ошибок после сужения по code.
+async function checkValidationError(result: ReturnType<Engine['prepare']>) {
+  const outcome = await result;
+  if (outcome.ok) return;
+  if (outcome.error.code === 'invalid-input') {
+    const path: string = outcome.error.path;
+    const reason: string = outcome.error.reason;
+    void [path, reason];
+  }
+  if (outcome.error.code === 'unsupported-version') {
+    const path: string = outcome.error.path;
+    const version: number = outcome.error.version;
+    void [path, version];
+  }
+}
+
+void checkValidationError(engine.prepare(scene));
+void checkValidationError(engine.updateParameters(parameters));

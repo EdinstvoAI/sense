@@ -1,5 +1,5 @@
 import { invalidInput, readOwnFields } from '../../core/src/index.js';
-import type { InvalidInput, Result } from '../../core/src/index.js';
+import type { InvalidInput, Result, UnsupportedVersion } from '../../core/src/index.js';
 import { validateSemanticParameters } from '../../parameters/src/index.js';
 import type { SemanticParameters } from '../../parameters/src/index.js';
 
@@ -15,11 +15,7 @@ export interface SemanticContextV1 {
   readonly parameters: SemanticParameters;
 }
 
-export type SemanticContextError = InvalidInput | {
-  readonly code: 'unsupported-version';
-  readonly path: '$.version';
-  readonly version: number;
-};
+export type SemanticContextError = InvalidInput | UnsupportedVersion<'$.version'>;
 
 const CONTEXT_FIELDS = ['version', 'profile', 'parameters'] as const;
 

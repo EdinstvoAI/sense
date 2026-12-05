@@ -10,6 +10,12 @@ export type InvalidInput = {
     | 'invalid-version' | 'unknown-profile';
 };
 
+export type UnsupportedVersion<Path extends string = string> = {
+  readonly code: 'unsupported-version';
+  readonly path: Path;
+  readonly version: number;
+};
+
 export function invalidInput(path: string, reason: InvalidInput['reason']): Result<never, InvalidInput> {
   return { ok: false, error: { code: 'invalid-input', path, reason } };
 }

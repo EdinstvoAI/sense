@@ -41,7 +41,7 @@ def resources(page):
 
 
 def wait_state(page, message):
-    page.wait_for_function("(message) => document.querySelector('#status').value === message", arg=message)
+    page.wait_for_function("(message) => document.querySelector('#status').value === message", arg=message, polling=50)
 
 
 def start(page, method=0, quality='full'):

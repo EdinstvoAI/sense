@@ -133,12 +133,12 @@ async function start() {
   let node;
   try {
     if (!globalThis.AudioContext || !globalThis.AudioWorkletNode) throw new Error('В этом браузере недоступен AudioWorklet.');
-    audio = new AudioContext();
-    resources.contexts += 1;
-    await audio.resume();
     sizeCanvas();
     field = createField(canvas);
     resources.fields += 1;
+    audio = new AudioContext();
+    resources.contexts += 1;
+    await audio.resume();
     if (!audio.audioWorklet) throw new Error('У аудиоконтекста нет доступа к AudioWorklet.');
     await audio.audioWorklet.addModule(oscillatorUrl);
     const epoch = audio.currentTime + 0.1;

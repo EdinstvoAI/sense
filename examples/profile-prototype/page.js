@@ -68,8 +68,7 @@ function requestFrame(session) {
 
 function render(session, stamp) {
   if (active !== session) return;
-  if (session.skip > 0) {
-    session.skip -= 1;
+  if (session.holdRendering) {
     session.skippedFrames += 1;
     requestFrame(session);
     return;
@@ -154,7 +153,7 @@ async function start() {
       audio, field, node, analyser, epoch, samples: new Float32Array(analyser.fftSize),
       segment: initial, previous: null, pending: null, frameRequest: 0, lastFrame: null, frames: 0,
       intervals: [], submission: [], gpu: [], audibleSamples: 0, updates: 0, activeEnergy: base.energy,
-      maxControlError: 0, audioChecks: 0, lastAudio: null, issue: null, skip: 0, skippedFrames: 0,
+      maxControlError: 0, audioChecks: 0, lastAudio: null, issue: null, holdRendering: false, skippedFrames: 0,
     };
     active = session;
     node.port.onmessage = ({ data }) => receive(session, data);
@@ -257,7 +256,10 @@ canvas.addEventListener('webglcontextlost', (event) => { event.preventDefault();
 window.profileProbe = {
   report: () => report(active),
   resources: () => ({ ...resources }),
-  skipFrames: (count) => { if (active) active.skip = count; },
+  setRenderingHeld: (held) => {
+    if (active) active.holdRendering = held;
+    return report(active);
+  },
   resetMetrics: () => {
     if (!active) return;
     active.intervals.length = active.submission.length = active.gpu.length = 0;

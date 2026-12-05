@@ -81,11 +81,15 @@ def exercise_session(page):
     start(page)
     first = audio_after(page, 0.2)
     moving_audio(first, audio_after(page, first['time'] + 0.25))
-    before = report(page)
-    page.evaluate('window.profileProbe.skipFrames(12)')
-    page.wait_for_function('window.profileProbe.report()?.skippedFrames === 12')
+    before = page.evaluate('window.profileProbe.setRenderingHeld(true)')
+    page.wait_for_function('''({ frames, time }) => {
+      const report = window.profileProbe.report();
+      return report.skippedFrames >= frames + 12 && report.lastAudio?.time >= time + 0.1;
+    }''', arg={'frames': before['skippedFrames'], 'time': before['lastAudio']['time']}, polling=50)
     skipped = report(page)
+    assert skipped['frames'] == before['frames'], 'Графика рисовала кадры во время остановки отрисовки'
     assert skipped['audioChecks'] > before['audioChecks'], 'Звук остановился на пропущенных кадрах'
+    page.evaluate('window.profileProbe.setRenderingHeld(false)')
     page.click('#update')
     page.wait_for_function('window.profileProbe.report()?.updates === 1')
     first_after = audio_after(page, report(page)['productionTime'] + 0.08)

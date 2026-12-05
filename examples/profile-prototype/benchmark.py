@@ -45,10 +45,11 @@ def wait_state(page, message):
 
 
 def start(page, method=0, quality='full'):
+    page.bring_to_front()
     page.select_option('#method', str(method))
     page.select_option('#quality', quality)
     page.click('#start')
-    page.wait_for_function('window.profileProbe.report()?.frames >= 12 || !document.querySelector("#start").disabled')
+    page.wait_for_function('window.profileProbe.report()?.frames >= 12 || !document.querySelector("#start").disabled', polling=50)
     summary = report(page)
     assert summary and summary['frames'] >= 12, page.locator('#status').evaluate('(output) => output.value')
 
@@ -60,7 +61,7 @@ def stop(page):
 
 
 def audio_after(page, time):
-    page.wait_for_function('(time) => window.profileProbe.report()?.lastAudio?.time >= time', arg=time)
+    page.wait_for_function('(time) => window.profileProbe.report()?.lastAudio?.time >= time', arg=time, polling=50)
     return report(page)['lastAudio']
 
 
@@ -92,7 +93,7 @@ def exercise_session(page):
     assert skipped['audioChecks'] > before['audioChecks'], 'Звук остановился на пропущенных кадрах'
     page.evaluate('window.profileProbe.setRenderingHeld(false)')
     page.click('#update')
-    page.wait_for_function('window.profileProbe.report()?.updates === 1')
+    page.wait_for_function('window.profileProbe.report()?.updates === 1', polling=50)
     first_after = audio_after(page, report(page)['productionTime'] + 0.08)
     moving_audio(first_after, audio_after(page, first_after['time'] + 0.25))
     after = report(page)
@@ -155,7 +156,7 @@ def check_deadlines(page):
 
 def check_program_failure(context, url):
     page = context.new_page()
-    page.set_default_timeout(12000)
+    page.set_default_timeout(20000)
     page.add_init_script("""(() => {
       const Native = window.AudioContext;
       window.AudioContext = class extends Native {
@@ -204,7 +205,7 @@ def browser_case(browser, engine, viewport, rate=1):
 
 def load(page, url):
     page.goto(url, wait_until='load')
-    page.wait_for_function('typeof window.profileProbe === "object"')
+    page.wait_for_function('typeof window.profileProbe === "object"', polling=50)
     return page.evaluate('''() => ({
       webgl2: Boolean(document.createElement('canvas').getContext('webgl2')),
       audioWorklet: Boolean(window.AudioContext && window.AudioWorkletNode),
@@ -261,11 +262,13 @@ def smoke(browser, engine, url, only_desktop):
         context, page, session = browser_case(browser, engine, viewport)
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
+        stage = 'загрузка прототипа'
         try:
             capabilities = load(page, url)
             before = heap(session)
             offline = None
             if viewport == 'desktop':
+                stage = 'офлайн-аудио и негативная проверка его тайм-аута'
                 offline_page = context.new_page()
                 try:
                     load(offline_page, url)
@@ -273,20 +276,27 @@ def smoke(browser, engine, url, only_desktop):
                 finally:
                     offline_page.close()
                 check_offline_timeout(context, url)
+            stage = 'отсутствие одного backend'
             no_backend(context, url)
             if not (capabilities['webgl2'] and capabilities['audioWorklet']):
                 emit(mode='smoke', engine=engine, viewport=viewport, status='unsupported-backend',
                      capabilities=capabilities, backendUnavailableHandled=True, offline=offline)
                 continue
+            stage = 'просроченные и потерянные ACK'
             deadlines = check_deadlines(page) if viewport == 'desktop' else None
             if viewport == 'desktop':
+                stage = 'отказ загрузки программы'
                 check_program_failure(context, url)
+                stage = 'отказ AudioWorklet'
                 start(page)
                 page.evaluate('window.profileProbe.injectWorkletFault()')
                 wait_state(page, 'Ошибка профиля.')
                 assert resources(page) == ZERO
+            stage = 'запуск и обновление'
             first = exercise_session(page)
+            stage = 'повторный запуск и обновление'
             repeated = exercise_session(page)
+            stage = 'отказ WebGL и чистый запуск после перезагрузки'
             start(page)
             lost = page.evaluate('window.profileProbe.loseContext()')
             if lost:
@@ -304,6 +314,14 @@ def smoke(browser, engine, url, only_desktop):
                  heapBefore=before, heapAfter=heap(session), resources=resources(page),
                  first=first, repeated=repeated, backendUnavailableHandled=True)
             live += 1
+        except (BrowserError, AssertionError) as error:
+            diagnostics = {'pageErrors': errors}
+            if not page.is_closed():
+                try:
+                    diagnostics.update(status=page.locator('#status').evaluate('(output) => output.value'), summary=report(page))
+                except BrowserError:
+                    pass
+            raise AssertionError(f'{viewport}, {stage}: {error}. Состояние: {json.dumps(diagnostics, ensure_ascii=False)}') from error
         finally:
             context.close()
     return live

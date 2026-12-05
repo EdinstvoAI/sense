@@ -5,6 +5,7 @@ export type EngineError =
   | InvalidInput
   | UnsupportedVersion
   | { readonly code: 'profile-unavailable' }
+  | { readonly code: 'profile-failed'; readonly phase: 'prepare' | 'sample' }
   | { readonly code: 'unsupported-device'; readonly reason?: 'shared-memory-unavailable' }
   | { readonly code: 'duplicate-profile' }
   | { readonly code: 'startup-timeout' | 'update-timeout' }

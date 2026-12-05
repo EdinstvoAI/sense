@@ -6,6 +6,7 @@ export type EngineError =
   | { readonly code: 'invalid-input'; readonly path: string }
   | { readonly code: 'unsupported-version' | 'profile-unavailable' | 'unsupported-device' }
   | { readonly code: 'duplicate-profile' }
+  | { readonly code: 'startup-timeout' }
   | { readonly code: 'invalid-state' | 'activation-required' | 'capacity-exceeded' | 'cancelled' }
   | { readonly code: 'subsystem-failed'; readonly subsystem: 'graphics' | 'audio'; readonly recoverable: boolean };
 

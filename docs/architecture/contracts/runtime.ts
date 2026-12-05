@@ -12,18 +12,30 @@ export interface SessionStart {
   readonly clock: SessionClock;
   readonly firstAudioFrame: number;
   readonly initialParameters: SemanticParameters;
+  // A fresh shared cell per clock revision. Its state is read and written only via Atomics.
+  readonly gate: StartGate;
 }
 
-export interface PreparedOutput {
-  // Stage work while output is muted or hidden. An arm by itself never opens the gate.
-  arm(start: SessionStart): Promise<Result<void, EngineError>>;
-  release(revision: number): Result<void, EngineError>;
+// The Int32 at index 0 stores pending=0, authorized=1, started=2, cancelled=3.
+export interface StartGate {
+  readonly buffer: SharedArrayBuffer;
+}
+
+export interface ArmAcknowledgement<Output extends 'audio' | 'graphics'> {
+  readonly output: Output;
+  readonly revision: number;
+  readonly firstAudioFrame: number;
+}
+
+export interface PreparedOutput<Output extends 'audio' | 'graphics'> {
+  // Audio acknowledges only after the worklet has installed the plan and the gate.
+  arm(start: SessionStart): Promise<Result<ArmAcknowledgement<Output>, EngineError>>;
   schedule(update: ScheduledParameters): Promise<Result<void, EngineError>>;
   pause(at: SessionSeconds): Promise<Result<void, EngineError>>;
   dispose(): Promise<void>;
 }
 
-export interface PreparedGraphics extends PreparedOutput {
+export interface PreparedGraphics extends PreparedOutput<'graphics'> {
   draw(at: SessionSeconds): Result<void, EngineError>;
 }
 
@@ -36,13 +48,13 @@ export interface AudioFrameAnchor {
 export type GraphicsBackend = OutputBackend<ProfilePlan['graphics'], PreparedGraphics>;
 export type AudioBackend = OutputBackend<ProfilePlan['audio'], PreparedAudio>;
 
-export interface PreparedAudio extends PreparedOutput {
+export interface PreparedAudio extends PreparedOutput<'audio'> {
   activate(): Promise<Result<void, EngineError>>;
   anchor(): Result<AudioFrameAnchor, EngineError>;
   silence(): void;
 }
 
-export interface OutputBackend<Plan, Output extends PreparedOutput> {
+export interface OutputBackend<Plan, Output extends PreparedOutput<'audio' | 'graphics'>> {
   prepare(plan: Plan, report: (error: EngineError) => void, signal: AbortSignal):
     Promise<Result<Output, EngineError>>;
 }

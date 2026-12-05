@@ -25,13 +25,16 @@ export type EngineEvent =
   | { readonly type: 'interruption'; readonly source: 'graphics' | 'audio' | 'host' };
 
 export interface Engine {
+  // Capture and validate owned data before scheduling any asynchronous work.
   prepare(input: unknown): Promise<Result<void, EngineError>>;
   start(): Promise<Result<void, EngineError>>;
   pause(): Promise<Result<void, EngineError>>;
   resume(): Promise<Result<void, EngineError>>;
   stop(): Promise<Result<void, EngineError>>;
-  dispose(): Promise<void>;
+  dispose(): Promise<Result<void, EngineError>>;
+  // Copy the values before enqueueing the request, including requests that may be coalesced.
   updateParameters(parameters: SemanticParameters): Promise<Result<void, EngineError>>;
+  // A detached, recursively frozen data snapshot.
   snapshot(): EngineSnapshot;
   subscribe(listener: (event: EngineEvent) => void): () => void;
 }

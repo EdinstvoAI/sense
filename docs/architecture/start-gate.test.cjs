@@ -1,28 +1,36 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-// Model the shared decision without audio devices, browser timing or a renderer.
-const [pending, authorized, started, cancelled, interrupted] = [0, 1, 2, 3, 4];
+const { createSessionWord, phase } = require('./session-word.cjs');
 
+// Model the shared decision without audio devices, browser timing or a renderer.
 function startAttempt() {
-  const gate = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
-  const cancel = () => {
-    Atomics.compareExchange(gate, 0, pending, cancelled);
-    Atomics.compareExchange(gate, 0, authorized, cancelled);
-    Atomics.compareExchange(gate, 0, started, interrupted);
-  };
-  const canOutput = () => Atomics.load(gate, 0) === started;
+  const gate = createSessionWord();
+  function cancel() {
+    for (const [from, to] of [
+      [phase.pending, phase.cancelled],
+      [phase.authorized, phase.cancelled],
+      [phase.started, phase.interrupted],
+    ]) {
+      const current = gate.read();
+      if (current.state === from && gate.change(current, { state: to })) return;
+    }
+  }
+  const canOutput = () => gate.read().state === phase.started;
   return {
     acknowledge(audio, graphics) {
-      if (audio === 'ready' && graphics === 'ready') {
-        Atomics.compareExchange(gate, 0, pending, authorized);
-      } else {
+      if (audio !== 'ready' || graphics !== 'ready') {
         cancel();
+        return;
       }
+      const current = gate.read();
+      if (current.state === phase.pending) gate.change(current, { state: phase.authorized });
     },
     firstAudioFrame() {
-      Atomics.compareExchange(gate, 0, pending, cancelled);
-      return Atomics.compareExchange(gate, 0, authorized, started) === authorized;
+      const current = gate.read();
+      if (current.state === phase.pending && gate.change(current, { state: phase.cancelled })) return false;
+      const ready = gate.read();
+      return ready.state === phase.authorized && gate.change(ready, { state: phase.started });
     },
     audioBlockAllowed: canOutput,
     graphicsFrameAllowed: canOutput,

@@ -8,11 +8,12 @@ export type EngineError =
   | { readonly code: 'unsupported-device'; readonly reason?: 'shared-memory-unavailable' }
   | { readonly code: 'duplicate-profile' }
   | { readonly code: 'startup-timeout' | 'update-timeout' }
+  | { readonly code: 'operation-timeout'; readonly operation: 'prepare' | 'pause' | 'stop' | 'dispose' }
   | { readonly code: 'invalid-state' | 'activation-required' | 'capacity-exceeded' | 'cancelled' }
   | { readonly code: 'subsystem-failed'; readonly subsystem: 'graphics' | 'audio'; readonly recoverable: boolean };
 
 export type EngineState = 'idle' | 'preparing' | 'ready' | 'running' | 'paused'
-  | 'interrupted' | 'stopped' | 'failed' | 'disposed';
+  | 'interrupted' | 'stopping' | 'stopped' | 'failed' | 'disposed';
 
 // Seconds since the session began, excluding pauses. Never wall-clock time.
 export type SessionSeconds = number;

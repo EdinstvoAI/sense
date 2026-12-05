@@ -1,10 +1,10 @@
-export type Result<Value, Failure> =
-  | { readonly ok: true; readonly value: Value }
-  | { readonly ok: false; readonly error: Failure };
+import type { InvalidInput, UnsupportedVersion } from '../../../packages/core/src/index.js';
+export type { Result } from '../../../packages/core/src/index.js';
 
 export type EngineError =
-  | { readonly code: 'invalid-input'; readonly path: string }
-  | { readonly code: 'unsupported-version' | 'profile-unavailable' }
+  | InvalidInput
+  | UnsupportedVersion
+  | { readonly code: 'profile-unavailable' }
   | { readonly code: 'unsupported-device'; readonly reason?: 'shared-memory-unavailable' }
   | { readonly code: 'duplicate-profile' }
   | { readonly code: 'startup-timeout' | 'update-timeout' }

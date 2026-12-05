@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { createSessionWord, phase } = require('./session-word.cjs');
 
-// Model the shared update decision using fake acknowledgements and frame numbers.
+// Модель общего решения об обновлении с управляемыми подтверждениями и номерами кадров.
 const deadline = 90;
 const targetFrame = 100;
 const request = { revision: 1, sequence: 2, targetFrame };
@@ -55,8 +55,9 @@ function stageUpdate() {
   };
 }
 
+const outputNames = { audio: 'звука', graphics: 'графики' };
 for (const [first, second] of [['audio', 'graphics'], ['graphics', 'audio']]) {
-  test(`both outputs retain the previous transition when ${second} rejects after ${first} ACKs`, () => {
+  test(`Оба выхода сохраняют прежний переход при отказе ${outputNames[second]} после подтверждения ${outputNames[first]}`, () => {
     const update = stageUpdate();
     update.acknowledge(first, request);
     update.acknowledge(second, 'error');
@@ -64,7 +65,7 @@ for (const [first, second] of [['audio', 'graphics'], ['graphics', 'audio']]) {
     assert.equal(update.graphicsAt(targetFrame), 'previous');
   });
 
-  test(`a late ${second} ACK after ${first} is ready cannot change either transition`, () => {
+  test(`Оба выхода сохраняют прежний переход при позднем подтверждении ${outputNames[second]} после готовности ${outputNames[first]}`, () => {
     const update = stageUpdate();
     update.acknowledge(first, request);
     update.acknowledge(second, request, deadline);
@@ -73,7 +74,7 @@ for (const [first, second] of [['audio', 'graphics'], ['graphics', 'audio']]) {
   });
 }
 
-test('one early ACK cannot apply an update and an old revision does not count', () => {
+test('Одного подтверждения недостаточно для обновления, а подтверждение старой ревизии игнорируется', () => {
   const update = stageUpdate();
   update.acknowledge('audio', request);
   update.acknowledge('graphics', { ...request, revision: 0 });
@@ -81,7 +82,7 @@ test('one early ACK cannot apply an update and an old revision does not count', 
   assert.equal(update.graphicsAt(targetFrame), 'previous');
 });
 
-test('both outputs use the new transition only after the worklet applies it at the target', () => {
+test('Оба выхода используют новый переход после его применения в AudioWorklet на целевом кадре', () => {
   const update = stageUpdate();
   update.acknowledge('audio', request);
   update.acknowledge('graphics', request);
@@ -91,7 +92,7 @@ test('both outputs use the new transition only after the worklet applies it at t
   assert.equal(update.graphicsAt(targetFrame + 1), 'new');
 });
 
-test('cancelling an authorized update before the target keeps the previous transition', () => {
+test('Отмена разрешённого обновления до целевого кадра сохраняет прежний переход', () => {
   const update = stageUpdate();
   update.acknowledge('audio', request);
   update.acknowledge('graphics', request);
@@ -101,7 +102,7 @@ test('cancelling an authorized update before the target keeps the previous trans
   assert.equal(update.graphicsAt(targetFrame), 'previous');
 });
 
-test('the worklet does not apply an authorized transition after missing its target', () => {
+test('AudioWorklet отклоняет разрешённый переход после пропуска целевого кадра', () => {
   const update = stageUpdate();
   update.acknowledge('audio', request);
   update.acknowledge('graphics', request);
@@ -110,7 +111,7 @@ test('the worklet does not apply an authorized transition after missing its targ
 });
 
 
-test('stop wins the CAS race and a stale candidate cannot commit', () => {
+test('Если остановка выигрывает гонку CAS, устаревший переход не применяется', () => {
   const update = stageUpdate();
   update.acknowledge('audio', request);
   update.acknowledge('graphics', request);
@@ -122,7 +123,7 @@ test('stop wins the CAS race and a stale candidate cannot commit', () => {
   assert.equal(update.graphicsAt(targetFrame), 'closed');
 });
 
-test('update wins the CAS race and stop retries on the committed word', () => {
+test('Если обновление выигрывает гонку CAS, остановка повторяется с новым состоянием ячейки', () => {
   const update = stageUpdate();
   update.acknowledge('audio', request);
   update.acknowledge('graphics', request);
@@ -135,7 +136,7 @@ test('update wins the CAS race and stop retries on the committed word', () => {
   assert.equal(update.graphicsAt(targetFrame + 1), 'closed');
 });
 
-test('staging a new candidate preserves the previous applied sequence at the field limit', () => {
+test('Подготовка нового перехода сохраняет предыдущий применённый номер у границы диапазона', () => {
   const gate = createSessionWord();
   const lastApplied = (2 ** 30) - 2;
   const candidate = lastApplied + 1;

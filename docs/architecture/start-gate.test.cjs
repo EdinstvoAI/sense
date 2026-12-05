@@ -3,7 +3,7 @@ const { test } = require('node:test');
 
 const { createSessionWord, phase } = require('./session-word.cjs');
 
-// Model the shared decision without audio devices, browser timing or a renderer.
+// Модель общего решения о запуске без браузера и устройств вывода.
 function startAttempt() {
   const gate = createSessionWord();
   function cancel() {
@@ -38,15 +38,15 @@ function startAttempt() {
   };
 }
 
-for (const other of ['late', 'error']) {
-  test(`both outputs stay closed when audio is armed and graphics is ${other}`, () => {
+for (const [other, reason] of [['late', 'просрочка'], ['error', 'ошибка']]) {
+  test(`Оба выхода закрыты, когда звук готов, а у графики ${reason}`, () => {
     const attempt = startAttempt();
     attempt.acknowledge('ready', other);
     assert.equal(attempt.firstAudioFrame(), false);
     assert.equal(attempt.graphicsFrameAllowed(), false);
   });
 
-  test(`both outputs stay closed when graphics is armed and audio is ${other}`, () => {
+  test(`Оба выхода закрыты, когда графика готова, а у звука ${reason}`, () => {
     const attempt = startAttempt();
     attempt.acknowledge(other, 'ready');
     assert.equal(attempt.firstAudioFrame(), false);
@@ -54,21 +54,21 @@ for (const other of ['late', 'error']) {
   });
 }
 
-test('enqueuing audio preparation is not a worklet acknowledgement', () => {
+test('Команда подготовки в очереди не заменяет подтверждение AudioWorklet', () => {
   const attempt = startAttempt();
   attempt.acknowledge('enqueued', 'ready');
   assert.equal(attempt.firstAudioFrame(), false);
   assert.equal(attempt.graphicsFrameAllowed(), false);
 });
 
-test('authorization cannot reopen an attempt cancelled at its target frame', () => {
+test('Разрешение не открывает попытку, отменённую на целевом кадре', () => {
   const attempt = startAttempt();
   assert.equal(attempt.firstAudioFrame(), false);
   attempt.acknowledge('ready', 'ready');
   assert.equal(attempt.graphicsFrameAllowed(), false);
 });
 
-test('cancellation after both acknowledgements still closes both outputs before start', () => {
+test('Отмена до запуска закрывает оба выхода даже после двух подтверждений', () => {
   const attempt = startAttempt();
   attempt.acknowledge('ready', 'ready');
   attempt.cancel();
@@ -77,7 +77,7 @@ test('cancellation after both acknowledgements still closes both outputs before 
   assert.equal(attempt.graphicsFrameAllowed(), false);
 });
 
-test('graphics observes start only after the worklet decides at the target frame', () => {
+test('Графика начинает вывод только после решения AudioWorklet на целевом кадре', () => {
   const attempt = startAttempt();
   attempt.acknowledge('ready', 'ready');
   assert.equal(attempt.graphicsFrameAllowed(), false);
@@ -85,7 +85,7 @@ test('graphics observes start only after the worklet decides at the target frame
   assert.equal(attempt.graphicsFrameAllowed(), true);
 });
 
-test('cancellation after start closes both outputs and stale acknowledgements cannot reopen them', () => {
+test('Отмена после запуска закрывает оба выхода, а устаревшие подтверждения их не открывают', () => {
   const attempt = startAttempt();
   attempt.acknowledge('ready', 'ready');
   assert.equal(attempt.firstAudioFrame(), true);
@@ -98,7 +98,7 @@ test('cancellation after start closes both outputs and stale acknowledgements ca
   assert.equal(attempt.graphicsFrameAllowed(), false);
 });
 
-test('cancelling after the first audio frame prevents the first graphics frame', () => {
+test('Отмена после первого аудиокадра блокирует первый графический кадр', () => {
   const attempt = startAttempt();
   attempt.acknowledge('ready', 'ready');
   assert.equal(attempt.firstAudioFrame(), true);

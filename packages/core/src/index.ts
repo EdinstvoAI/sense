@@ -1,0 +1,58 @@
+export type Result<Value, Failure> =
+  | { readonly ok: true; readonly value: Value }
+  | { readonly ok: false; readonly error: Failure };
+
+export type InvalidInput = {
+  readonly code: 'invalid-input';
+  readonly path: string;
+  readonly reason: 'expected-record' | 'missing-field' | 'unexpected-field' | 'invalid-property'
+    | 'unreadable-record' | 'expected-number' | 'non-finite' | 'out-of-range'
+    | 'invalid-version' | 'unknown-profile';
+};
+
+export type UnsupportedVersion<Path extends string = string> = {
+  readonly code: 'unsupported-version';
+  readonly path: Path;
+  readonly version: number;
+};
+
+export function invalidInput(path: string, reason: InvalidInput['reason']): Result<never, InvalidInput> {
+  return { ok: false, error: { code: 'invalid-input', path, reason } };
+}
+
+export function readOwnFields<Key extends string>(
+  input: unknown,
+  keys: readonly Key[],
+  path: string,
+  { allowExtra = false }: { readonly allowExtra?: boolean } = {},
+): Result<Record<Key, unknown>, InvalidInput> {
+  try {
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+      return invalidInput(path, 'expected-record');
+    }
+    const prototype: unknown = Object.getPrototypeOf(input);
+    if (prototype !== Object.prototype && prototype !== null) return invalidInput(path, 'expected-record');
+
+    if (!allowExtra) {
+      const allowed = new Set<PropertyKey>(keys);
+      for (const key of Reflect.ownKeys(input)) {
+        if (allowed.has(key)) continue;
+        const field = typeof key === 'string' ? `[${JSON.stringify(key)}]` : '';
+        return invalidInput(path + field, 'unexpected-field');
+      }
+    }
+
+    const fields = Object.create(null) as Record<Key, unknown>;
+    for (const key of keys) {
+      const descriptor = Object.getOwnPropertyDescriptor(input, key);
+      if (!descriptor) return invalidInput(`${path}.${key}`, 'missing-field');
+      if (!descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) {
+        return invalidInput(`${path}.${key}`, 'invalid-property');
+      }
+      fields[key] = descriptor.value;
+    }
+    return { ok: true, value: fields };
+  } catch {
+    return invalidInput(path, 'unreadable-record');
+  }
+}

@@ -1,13 +1,5 @@
-import type { SemanticParameters } from './parameters.js';
-
-export type ProfileId = 'fluid' | 'geometric' | 'organic' | 'atmospheric'
-  | 'abstract' | 'particle' | 'resonance';
-
-export interface SemanticContextV1 {
-  readonly version: 1;
-  readonly profile: ProfileId;
-  readonly parameters: SemanticParameters;
-}
+import type { SemanticContextV1 } from '../../../packages/scenes/src/index.js';
+export type { ProfileId, SemanticContextV1 } from '../../../packages/scenes/src/index.js';
 
 export interface SceneV1 {
   readonly version: 1;

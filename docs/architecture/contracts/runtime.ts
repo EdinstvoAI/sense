@@ -1,6 +1,8 @@
 import type { EngineError, Result, SessionClock, SessionSeconds } from './core.js';
 import type { ParameterTransition, SemanticParameters } from './parameters.js';
-import type { ProfileId, SceneV1 } from './scenes.js';
+import type { ProfilePlan } from './profiles.js';
+
+export type { ProfileDefinition, ProfilePlan, ProfileRegistry } from './profiles.js';
 
 export type OutputKind = 'audio' | 'graphics';
 
@@ -40,6 +42,7 @@ export interface ParameterAcknowledgement<Output extends OutputKind> extends Out
 
 export interface SessionStart {
   readonly clock: SessionClock;
+  readonly profile: ProfilePlan;
   readonly firstAudioFrame: number;
   readonly initialParameters: SemanticParameters;
   // A fresh shared cell per clock revision. Its state is read and written only via Atomics.
@@ -93,21 +96,4 @@ export interface PreparationCancellation {
 export interface OutputBackend<Plan, Output extends PreparedOutput<OutputKind>> {
   prepare(plan: Plan, context: OperationContext, report: (notice: AdapterNotice<Output['output']>) => void):
     Promise<Result<Output, EngineError>>;
-}
-
-// IDs refer to modules bundled by the SDK. Neither comes from scene input.
-export interface ProfilePlan {
-  readonly graphics: { readonly programId: string; readonly seed: number };
-  readonly audio: { readonly programId: string; readonly seed: number };
-}
-
-export interface ProfileDefinition {
-  readonly id: ProfileId;
-  readonly revision: number;
-  plan(scene: SceneV1): Result<ProfilePlan, EngineError>;
-}
-
-export interface ProfileRegistry {
-  register(definition: ProfileDefinition): Result<void, EngineError>;
-  resolve(id: ProfileId): Result<ProfileDefinition, EngineError>;
 }

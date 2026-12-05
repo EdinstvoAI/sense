@@ -15,6 +15,13 @@ export interface SemanticContextV1 {
   readonly parameters: SemanticParameters;
 }
 
+export interface SceneV1 {
+  readonly version: 1;
+  readonly context: SemanticContextV1;
+  // Формат сцены допускает беззнаковое 32-битное целое.
+  readonly seed: number;
+}
+
 export type SemanticContextError = InvalidInput | UnsupportedVersion<'$.version'>;
 
 const CONTEXT_FIELDS = ['version', 'profile', 'parameters'] as const;

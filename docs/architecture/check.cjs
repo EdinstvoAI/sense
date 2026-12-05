@@ -7,14 +7,15 @@ const allowedDependencies = new Map([
   ['core', []],
   ['parameters', ['core']],
   ['scenes', ['parameters', 'core']],
-  ['runtime', ['core', 'parameters', 'scenes']],
+  ['profiles', ['core', 'parameters', 'scenes']],
+  ['runtime', ['core', 'parameters', 'scenes', 'profiles']],
   ['audio', ['runtime']],
   ['graphics', ['runtime']],
-  ['sdk', ['core', 'parameters', 'scenes', 'runtime', 'graphics', 'audio']],
+  ['sdk', ['core', 'parameters', 'scenes', 'profiles', 'runtime', 'graphics', 'audio']],
   ['studio', ['sdk']],
 ]);
 
-const sourceBackedContracts = new Set(['core', 'parameters', 'scenes']);
+const sourceBackedContracts = new Set(['core', 'parameters', 'scenes', 'profiles']);
 const packagesDirectory = resolve(__dirname, '../..', 'packages');
 
 function hasReferences(file) {

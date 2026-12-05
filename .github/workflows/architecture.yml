@@ -12,7 +12,7 @@ permissions:
 jobs:
   contracts:
     name: Validate contracts
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -30,3 +30,16 @@ jobs:
         run: npm ci
       - name: Check the graph and contracts
         run: npm test
+      - name: Проверить браузерный прототип
+        timeout-minutes: 8
+        run: |
+          python3 -m venv "$RUNNER_TEMP/sense-playwright"
+          "$RUNNER_TEMP/sense-playwright/bin/python" -m pip install -r ../../examples/profile-prototype/requirements.txt
+          "$RUNNER_TEMP/sense-playwright/bin/python" -m playwright install --with-deps chromium firefox webkit
+          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=sense_ci
+          pactl set-default-sink sense_ci
+          "$RUNNER_TEMP/sense-playwright/bin/python" -m unittest discover -s ../../examples/profile-prototype -p test_benchmark.py
+          "$RUNNER_TEMP/sense-playwright/bin/python" ../../examples/profile-prototype/benchmark.py --mode smoke --engine chromium --require-engine chromium --software --desktop-only --require-live
+          "$RUNNER_TEMP/sense-playwright/bin/python" ../../examples/profile-prototype/benchmark.py --mode smoke --engine firefox --engine webkit --require-engine firefox --require-engine webkit --desktop-only

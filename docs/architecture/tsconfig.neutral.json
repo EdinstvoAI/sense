@@ -11,6 +11,7 @@
     "contracts/core.ts",
     "contracts/parameters.ts",
     "contracts/scenes.ts",
+    "contracts/profiles.ts",
     "contracts/runtime.ts"
   ]
 }

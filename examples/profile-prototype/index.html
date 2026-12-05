@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sense · прототип профиля</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui; background: #171828; }
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+  canvas { display: block; width: 100%; aspect-ratio: 16 / 9; background: #222638; border-radius: .75rem; }
+  form { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin: 1rem 0; }
+  form button, select { font: inherit; padding: .35rem .55rem; }
+  output { display: block; color: #e0d9eb; }
+</style>
+<h1>Прототип профиля Sense</h1>
+<canvas width="640" height="360" aria-label="Процедурная сцена"></canvas>
+<form>
+  <label>Метод <select id="method">
+    <option value="0">Шум и деформация координат</option>
+    <option value="1">Поле расстояний</option>
+    <option value="2">Процедурное ветвление</option>
+    <option value="3">Оптическое затенение</option>
+  </select></label>
+  <label>Разрешение <select id="quality"><option value="full">640 × 360</option><option value="low">384 × 216</option></select></label>
+  <button type="button" id="start">Запустить со звуком</button>
+  <button type="button" id="update" disabled>Изменить параметры</button>
+  <button type="button" id="stop" disabled>Остановить</button>
+</form>
+<output id="status" role="status">Готово к запуску.</output>
+<script type="module" src="./page.js"></script>
+</html>

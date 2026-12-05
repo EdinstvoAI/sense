@@ -7,13 +7,23 @@ export type InvalidInput = {
   readonly path: string;
   readonly reason: 'expected-record' | 'missing-field' | 'unexpected-field' | 'invalid-property'
     | 'unreadable-record' | 'expected-number' | 'non-finite' | 'out-of-range'
-    | 'invalid-version' | 'unknown-profile';
+    | 'invalid-version' | 'unknown-profile' | 'invalid-program-id' | 'expected-function';
 };
 
 export type UnsupportedVersion<Path extends string = string> = {
   readonly code: 'unsupported-version';
   readonly path: Path;
   readonly version: number;
+};
+
+export type ProfileFailure =
+  | { readonly code: 'profile-failed'; readonly phase: 'prepare' }
+  | { readonly code: 'profile-failed'; readonly phase: 'sample'; readonly reason: 'invalid-frame' | 'exception' };
+
+export type ProfileProgramUnavailable = {
+  readonly code: 'profile-program-unavailable';
+  readonly output: 'graphics' | 'audio';
+  readonly programId: string;
 };
 
 export function invalidInput(path: string, reason: InvalidInput['reason']): Result<never, InvalidInput> {

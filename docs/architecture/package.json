@@ -2,7 +2,8 @@
   "name": "@edinstvo-sense/architecture-checks",
   "private": true,
   "scripts": {
-    "test": "node check.cjs && tsc --locale ru -p tsconfig.semantic.json && node --test *.test.cjs && tsc --locale ru -p tsconfig.neutral.json && tsc --locale ru -p tsconfig.browser.json"
+    "test": "node check.cjs && tsc --locale ru -p tsconfig.semantic.json && npm run build:profile-prototype && node --test *.test.cjs && tsc --locale ru -p tsconfig.neutral.json && tsc --locale ru -p tsconfig.browser.json",
+    "build:profile-prototype": "tsc --locale ru -p ../../examples/profile-prototype/tsconfig.json"
   },
   "devDependencies": {
     "typescript": "6.0.3"

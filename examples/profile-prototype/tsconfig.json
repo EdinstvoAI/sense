@@ -1,0 +1,12 @@
+{
+  "extends": "../../docs/architecture/tsconfig.neutral.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "noEmitOnError": true,
+    "module": "ES2022",
+    "moduleResolution": "Bundler",
+    "rootDir": "../..",
+    "outDir": ".generated"
+  },
+  "files": ["probe.ts"]
+}

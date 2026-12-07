@@ -15,7 +15,7 @@
 - **Звук:**
   - **Многослойный гармонический и резонансный синтез:** 4 согласованных голоса (основной тон, квинта, октава, мягкий детюн-слой), без одиночного «голого» синуса.
   - **Мягкий текстурный слой:** фильтрованный розовый/воздушный шум (`textureNoiseGain ≤ 0.36`, всегда ниже `harmonicRichness`), не доминирующий над гармониками.
-  - **Динамика и защита от клиппинга:** плавные огибающие (`envelopeAttackSec`, `envelopeReleaseSec`), стереоширина (`stereoWidth`) и мягкий `tanh`-лимитер на выходе.
+  - **Динамика и защита от клиппинга:** плавный вход (`envelopeAttackSec`), экспериментальная связь `envelopeReleaseSec` с затуханием хвоста, стереоширина (`stereoWidth`) и мягкий `tanh`-лимитер на выходе. Самостоятельная огибающая отпускания относится к #10.
 
 ## Математические функции и 77 сочетаний (154 направления)
 
@@ -37,20 +37,32 @@
 | `particle` | 146.8 – 329.6 | 450 – 3600 | 0.52 | 0.36 | 0.46 | 0.66 | 0.24 |
 | `resonance` | 87.3 – 196.0 | 300 – 2800 | 0.50 | 0.40 | 0.32 | 0.88 | 0.12 |
 
+### Проверяемые гипотезы профилей
+
+При общей базе и одном `seed` профили используют единый язык и дают разные графические и акустические цели. Это гипотезы исследования #4, индивидуальные программы профилей относятся к #9 и #10.
+
+- `fluid` — сильная деформация со средним размытием и связью энергии с движением и плотностью. Умеренный воздушный слой должен поддерживать непрерывность фактуры.
+- `geometric` — высокий контраст, минимальная деформация и короткая атака при высоком `rhythm`. Ясность формы сопровождается ярким гармоническим ядром и малым уровнем шума.
+- `organic` — наибольшая базовая деформация и локальная связь движения с `organic`. Усиление мягкости и текстуры должно создавать плавную живую фактуру.
+- `atmospheric` — наибольшие размытие и вклад хвоста, самая низкая частота основы, максимальная амплитуда дрейфа `depth`. Глубина становится главным выразительным изменением.
+- `abstract` — самое сильное преломление при промежуточной мягкости. Связь `complexity` с `tension` должна менять выразительность краёв вместе с гармониками и резонансом.
+- `particle` — самая высокая скорость и амплитуда дрейфа `motion` на фоне высокого диапазона частот. Связи энергии, движения и плотности моделируют изменчивость структуры частиц.
+- `resonance` — наибольшие веса резонанса и гармоник при низкой частоте основы. Связи `rhythm`, `tension` и `energy` дают совместное изменение пульсации и акустического акцента.
+
 ### Направления влияния 11 параметров (общие законы + профильные веса)
 
 | Параметр | Графическое направление (7 профилей) | Акустическое направление (7 профилей) | Тип функции |
 | --- | --- | --- | --- |
-| `energy` | Повышает `fieldContrast`, `warpAmount`, `motionSpeed`, `pulseAmplitude`, `accentSaturation`, `paletteLuminance` | Повышает `baseFrequencyHz`, `harmonicRichness`, `filterCutoffHz`, `pulseDepth`, `masterGain` | Степенная (`x^γ`) |
-| `valence` | Сдвигает `paletteLuminance` (от бархатного тёмного к воздушному светлому) и `accentSaturation` | Сдвигает `baseFrequencyHz` вверх, `filterCutoffHz` вверх, снижает `harmonicSpread` (консонантность) | S-кривая + линейная |
-| `tension` | Повышает `fieldContrast`, `refraction`, `accentSaturation`; снижает `blurDepth`, `formSoftness`, `paletteLuminance` | Повышает `harmonicSpread` (биения/расстройка), `filterResonance`, `filterCutoffHz`; укорачивает `envelopeAttackSec` | S-кривая |
-| `warmth` | Сдвигает `paletteTemperature` к тёплому кремовому/оливковому, повышает `blurDepth` и `formSoftness` | Понижает `baseFrequencyHz` и `filterCutoffHz`, повышает `harmonicRichness` | Линейная |
-| `depth` | Повышает `layerSeparation`, `blurDepth`, `refraction`, `formSoftness`, `grainAmount` | Повышает `reverbMix`, `stereoWidth`, `envelopeAttackSec`, `envelopeReleaseSec`; смягчает `filterCutoffHz` | S-кривая |
+| `energy` | Повышает `fieldContrast`, `warpAmount`, `motionSpeed`, `pulseAmplitude`, `accentSaturation`, `paletteLuminance`, `elementDensity` | Повышает `baseFrequencyHz`, `harmonicRichness`, `filterCutoffHz`, `pulseDepth`, `masterGain` | Степенная (`x^γ`) и аффинная |
+| `valence` | Повышает `paletteLuminance`, `accentSaturation`, `paletteTemperature` | Повышает `baseFrequencyHz`, `filterCutoffHz`, `reverbMix`; снижает `harmonicSpread` | S-кривая и аффинная |
+| `tension` | Повышает `fieldContrast`, `refraction`, `accentSaturation`, `pulseAmplitude`; снижает `blurDepth`, `formSoftness`, `paletteLuminance`, `layerSeparation`, `paletteTemperature` | Повышает `harmonicSpread`, `filterResonance`, `filterCutoffHz`, `baseFrequencyHz`; укорачивает `envelopeAttackSec` | S-кривая и аффинная |
+| `warmth` | Повышает `paletteTemperature`, `paletteLuminance`, `blurDepth`, `formSoftness` | Понижает `baseFrequencyHz` и `filterCutoffHz`, повышает `harmonicRichness` | Аффинная |
+| `depth` | Повышает `layerSeparation`, `blurDepth`, `refraction`, `formSoftness`, `grainAmount`, `elementDensity`; снижает `fieldContrast` | Повышает `reverbMix`, `stereoWidth`, `envelopeAttackSec`, `envelopeReleaseSec`; снижает `filterCutoffHz`, `baseFrequencyHz`, `masterGain` | S-кривая и аффинная |
 | `density` | Повышает `elementDensity`, `layerSeparation`, `grainAmount` | Повышает `textureNoiseGain` и `masterGain`, расширяет `stereoWidth` | Степенная (`x^γ`) |
-| `organic` | Повышает `warpAmount`, `formSoftness`, `blurDepth`, `paletteTemperature`; смягчает `refraction` | Повышает `textureNoiseGain`, `envelopeAttackSec`, `envelopeReleaseSec`, `harmonicSpread`; смягчает `filterResonance` | S-кривая |
+| `organic` | Повышает `warpAmount`, `formSoftness`, `blurDepth`, `paletteTemperature`, `grainAmount`; смягчает `refraction` | Повышает `textureNoiseGain`, `envelopeAttackSec`, `envelopeReleaseSec`, `harmonicSpread`; смягчает `filterResonance` | S-кривая и аффинная |
 | `motion` | Повышает `motionSpeed` и `warpAmount` | Повышает `filterCutoffHz`, `pulseDepth`, `stereoWidth`, `textureNoiseGain` | Аффинная |
 | `complexity` | Повышает `refraction`, `layerSeparation`, `elementDensity`, `fieldContrast`, `warpAmount`, `motionSpeed` | Повышает `harmonicRichness`, `harmonicSpread`, `filterResonance` | Линейная |
-| `rhythm` | Повышает `pulseAmplitude`, `motionSpeed`, `refraction`; уменьшает `formSoftness` и `blurDepth` | Повышает `pulseDepth`, `filterResonance`, `harmonicRichness`, `baseFrequencyHz`; укорачивает атаку/релиз | Линейная |
+| `rhythm` | Повышает `pulseAmplitude`, `motionSpeed`, `refraction`, `accentSaturation`, `warpAmount`; снижает `formSoftness`, `blurDepth` | Повышает `pulseDepth`, `filterResonance`, `harmonicRichness`, `baseFrequencyHz`, `masterGain`; снижает `envelopeAttackSec`, `envelopeReleaseSec`, `reverbMix`, `textureNoiseGain` | Аффинная |
 | `variation` | Управляет допустимой областью автономного дрейфа остальных 10 параметров на шкале сессии | Управляет тем же автономным дрейфом эффективных параметров, синхронизированным по общему времени и `seed` | `v²(1.5 - 0.5v)` |
 
 ## Модель `variation` в рамках сессии
@@ -59,18 +71,67 @@
 2. **Неизменность `variation`:** сам параметр `variation` автономно не дрейфует (`effective.variation === base.variation`).
 3. **Плавная кривая и затухание к нулю:** `variationCurve(v) = v²(1.5 - 0.5v)`. При `variation = 0` отклонение строго равно нулю; при снижении `variation` отклонение плавно затухает без скачков.
 4. **Сужение у границ `[0, 1]`:** `boundaryMargin(b) = 4 · b · (1 - b)`. При `b = 0` или `b = 1` амплитуда равна 0; при `b ∈ (0, 1)` и `maxAmplitude ≤ 0.16 < 0.25` эффективное значение гарантированно остаётся в `[0, 1]` без плоских полок клиппинга.
-5. **Корреляции и пределы скорости:** каждый профиль задаёт `maxAmplitude` (`0.07..0.16`), `rateHz` (`0.025..0.068` Гц) и направленные корреляции (`couplings`), нормированные так, чтобы суммарное отклонение не выходило за допустимую область, а скорость изменения не превышала `2π · rateHz · maxAmplitude < 0.07` ед./с.
+5. **Корреляции и предел скорости при постоянной базе.** При `b = base[i]` и неподвижном `v = variation`, эффективный параметр равен `b + Aᵢ·C(v)·M(b)·Sᵢ(t)`, где `C(v) = v²(1.5 − 0.5v)`, `M(b) = 4b(1−b)`, а `|Sᵢ(t)| ≤ 1`. Каждый нормированный сигнал имеет две гармоники, `rᵢ` и `rᵢ/φ`, с амплитудами `0.65` и `0.35`. Для связанных источников с весами `wⱼ` верхняя оценка `Lᵢ = Aᵢ·C(v)·M(b)·2π·(0.65+0.35/φ)·(rᵢ+Σ|wⱼ|rⱼ)/(1+Σ|wⱼ|)`. Профили используют `Aᵢ` в пределах `0.07..0.16` и частоты `0.025..0.068` Гц.
+6. **При плавном переходе длительности `D`.** Из правила произведения и пределов `|C′| ≤ 1.5`, `|M′| ≤ 4` получаем `|effective′| ≤ (1+4Aᵢ)·1.5|Δb|/D + 1.5Aᵢ·1.5|Δv|/D + Lᵢ(max(v₀,v₁), b=0.5)`. Скорость cubic smoothstep достигает `1.5/D`. Проверяем постоянную базу и переход по отдельности для 7 профилей, нескольких `seed` и виртуальной шкалы `0/60/1800 с`.
 
 ## Разрешение конфликтующих комбинаций
 
-- **`energy = 1, tension = 0`:** яркость, насыщенность и богатство гармоник сохраняются высокими, но расстройка (`harmonicSpread`) и резкость кромки демпфируются (`calmEnergy`), исключая диссонанс и тревожное мерцание.
+- **`energy = 1, tension = 0`:** рост интенсивности сохраняется, `harmonicSpread` управляется `tension`, а `calmEnergy` уменьшает амплитуду пульсации.
 - **`energy = 0, motion = 1`:** скорость эволюции (`motionSpeed`) остаётся высокой, но `fieldContrast` и `masterGain` удерживаются низкой энергией — движение остаётся деликатным.
 - **`density = 1, depth = 0`:** коэффициент `clarityDamping = 0.65 + 0.35 · smooth01(depth)` ограничивает скученность элементов, сохраняя читаемость композиции.
 - **`valence = 0, warmth = 1`:** палитра остаётся тёмной (`paletteLuminance` низкая), но сохраняет тёплую цветовую температуру (`paletteTemperature`), а звук остаётся низким и тёплым.
-- **`organic = 1, rhythm = 1` (в том числе для `geometric`):** сглаженные переходы `smooth01` предотвращают скачкообразное переключение режимов.
+- **`organic = 1, rhythm = 1` (в том числе для `geometric`):** `organic` сглаживает форму и удлиняет атаку, а `rhythm` сдвигает их к более чётким акцентам. Суммарная цель ограничена диапазоном и меняется непрерывно.
 
-## Проверки и производительность
+## Формулы, потребители и проверки
 
-- Автоматизированные тесты в [parameter-matrix.test.cjs](architecture/parameter-matrix.test.cjs) проверяют все 77 сочетаний (154 направления), различимость 7 профилей, инварианты `variation`, сужение на границах `[0, 1]`, плавное затухание, отсутствие мутаций, неаллоцирующий буферный расчёт и конфликтующие комбинации (68/68 тестов проходят).
-- Замер в Node.js (macOS arm64, 30 000 вызовов `writeEffectiveParameters` + `writeProfileTargets` с переиспользуемыми буферами): среднее время одного расчёта составляет **0.0027 мс** (~0.1% от 2.66 мс аудиобюджета блока 128 сэмплов при 48 кГц).
-- **Что остаётся для приёмки и следующих задач:** запуск обновлённого прототипа в браузерах с Playwright (Chromium/WebKit) и запись свежего видео со звуком для финального согласования стиля с владельцем (локально в системном Python пакет `playwright` не установлен), а также полная интеграция профильных программ в #9 и #10.
+Формулы и диапазоны целей находятся в `writeProfileTargets` ([matrix.ts](../packages/profiles/src/matrix.ts)). Тесты вышеописанных направлений и опорных значений работают с `variation = 0`. Отдельные тесты сравнивают оба выхода при `variation ∈ {0, 0.25, 0.5, 0.75, 1}` и наблюдают базовые, конфликтные и переходные сценарии.
+
+| Цели матрицы | Что использует значение в прототипе | Проверка |
+| --- | --- | --- |
+| `fieldContrast`, `blurDepth`, `refraction`, `layerSeparation`, `formSoftness`, `warpAmount` | `uContrast`, `uBlur`, `uRefraction`, `uLayers`, `uSoftness`, `uWarp` в весах композиции, преломлении и форме слоёв | Реальные активные uniform и их значения во всех 7 профилях, затем изменения пикселей при обновлении |
+| `elementDensity`, `motionSpeed`, `pulseAmplitude` | `uDensity` меняет частоту складок и масштаб шумового поля, `uMotionSpeed` масштабирует время шейдера, `uPulseAmp` задаёт амплитуду модуляции смешивания слоёв | Те же браузерные проверки активных uniform и пикселей |
+| `paletteTemperature`, `paletteLuminance`, `accentSaturation`, `grainAmount` | `uTemp`, `uLuminance`, `uAccent`, `uGrain` в палитре, спектральной кромке и микро-зерне | Те же браузерные проверки активных uniform и пикселей |
+| `baseFrequencyHz`, `harmonicRichness`, `harmonicSpread`, `pulseDepth`, `masterGain` | Шаг фаз, веса и расстройка голосов, модуляция амплитуды, выходной уровень | Значения с рабочего AudioWorklet, изменение PCM при подмене каждой отдельной цели |
+| `filterCutoffHz`, `filterResonance`, `textureNoiseGain` | Частота и резонанс двухполюсного фильтра, уровень розового шума перед фильтром | Те же проверки AudioWorklet и PCM |
+| `envelopeAttackSec`, `envelopeReleaseSec`, `stereoWidth`, `reverbMix` | Разгон огибающей, масштаб обратной связи хвоста, панорама, доля сигнала в линиях диффузии. Самостоятельная огибающая отпускания и полноценный ревербератор относятся к #10 | Те же проверки AudioWorklet и PCM, офлайн-рендер перехода на скачки и повторяемость |
+
+При старте оба адаптера получают одинаковые профиль и пространственный `seed`. Сэмплер каждого адаптера переиспользует собственные буферы. Графический цикл и DSP считают на общей шкале времени `AudioContext` с одной эпохой. Телеметрия сравнивает фактические цели DSP с пересчётом из параметров сессии, в том числе когда отрисовка пропускает кадры. Это измерение согласованности целей, физическая задержка вывода относится к #6 и #11.
+
+## Критерии приёмки и артефакты
+
+| Критерий #4 | Тест, команда и результат | Артефакт |
+| --- | --- | --- |
+| 77 сочетаний и 154 направления | `npm --prefix docs/architecture test` — 76/76. Сетка из пяти значений, направления, диапазоны, насыщение, отличия профилей, независимые опорные значения и конфликтные комбинации | [Тесты матрицы](architecture/parameter-matrix.test.cjs) |
+| Функции, корреляции, границы и временная модель | Та же команда. Переменная и постоянная база, численные производные, два `seed`, виртуальные `0/60/1800 с`. Три внесённых по одному дефекта вызвали падение целевых тестов | [Отчёт о мутациях](../examples/profile-prototype/results/2026-12-07-matrix-checks.jsonl) |
+| Браузерный эксперимент и оценки стоимости | `benchmark.py --mode smoke` и `--mode perf`. Chromium и WebKit прошли живой smoke, включая 7 профилей и 4 отказа телеметрии. Замер старого и нового DSP выполняет реальные реализации `process()` в `audio-cost.js` | [Браузерные данные](../examples/profile-prototype/results/2026-12-07-matrix-browser.jsonl), [замер DSP](../examples/profile-prototype/results/2026-12-07-matrix-checks.jsonl) |
+| Художественная и семантическая согласованность | Критерии и гипотезы приведены выше. Семантические различия проверены на общей базе, живые тесты подтверждают работу связей шейдера и DSP. Запись для текущего ревью снята с требований по указанию владельца | [Браузерные данные](../examples/profile-prototype/results/2026-12-07-matrix-browser.jsonl) |
+| Согласование формул и коэффициентов | Характеристики и измерения переданы владельцу в PR №17 для решения | [PR №17](https://github.com/EdinstvoAI/Edinstvo-Sense/pull/17) |
+
+## Воспроизведение замеров
+
+Замер сравнивает состояние `dev` после PR №16 (`c05c676`) с исправленным прототипом PR №17 (`07a2ea8`). Оба запуска используют одну машину и один Chromium. В каждой версии выполнены по два замера на четырёх методах и в двух качествах на desktop, три сценария эмуляции нагрузки CPU и два мобильных viewport, всего 26 измерений. Окно замера — 3 с после 1 с прогрева. Счётчик `frameGaps` измеряет интервалы кадров свыше целевого порога, `submission` соответствует отправке команд, `gpu` отражает запросы таймера WebGL при наличии расширения. Сравнение бюджета DSP выполнено отдельно на 30 000 реальных вызовах `process()` в Node, включая измерение GC; оно не переносится на физическую задержку и GC аудиопотока браузера.
+
+| Метрика | PR №16 | PR №17 |
+| --- | ---: | ---: |
+| Интервалы кадров p50/p95/p99, мс | 16.7 / 17.5 / 17.7 | 16.7 / 17.5 / 17.6 |
+| Отправка команд p50/p95/p99, мс | 0.05 / 0.20 / 0.20 | 0.10 / 0.20 / 0.20 |
+| Время GPU p50/p95/p99, мс | 0.214 / 0.323 / 0.492 | 1.074 / 1.565 / 1.719 |
+| Интервалы кадров свыше порога за 26 окон | 2 | 0 |
+| DSP p50/p95/p99, мс | 0.0026 / 0.0038 / 0.0045 | 0.0211 / 0.0279 / 0.0337 |
+| DSP блоки дольше бюджета 2.667 мс / 30 000 | 0 | 0 |
+| GC в опыте Node с DSP, события и суммарное время | 22 / 0.66 мс | 67 / 3.02 мс |
+
+Браузерные процентили в таблице — медианы соответствующих процентилей отдельных окон. Рост GPU и DSP соответствует более дорогому шейдеру и синтезу. Вызовы сэмплеров переиспользуют рабочие буферы. Периодическое копирование сообщения телеметрии и аллокации движка остаются в замере. Разницу в числе длинных кадров на коротких окнах следует перепроверять при длительных прогонах.
+
+```sh
+npm --prefix docs/architecture ci
+npm --prefix docs/architecture test
+python3 -m venv .venv
+.venv/bin/python -m pip install -r examples/profile-prototype/requirements.txt
+.venv/bin/python -m playwright install chromium firefox webkit
+.venv/bin/python examples/profile-prototype/benchmark.py --mode smoke --engine chromium --require-engine chromium --require-live --software --desktop-only
+.venv/bin/python examples/profile-prototype/benchmark.py --mode smoke --engine firefox --engine webkit --require-engine firefox --require-engine webkit --desktop-only
+.venv/bin/python examples/profile-prototype/benchmark.py --mode perf --engine chromium --require-engine chromium --require-live --seconds 3 --warmup 1 --repeats 2
+```
+
+Для сравнения повторите сборку и команду `--mode perf` в отдельной копии коммита `c05c676`. Затем передайте путь к собранному исходному прототипу в `node examples/profile-prototype/audio-cost.js /путь/к/исходному/examples/profile-prototype/oscillator.js` из актуальной копии. В браузерном отчёте указаны браузеры, ОС, рендереры, разрешения, статистика кадров и показатели аудио. Локальный Firefox остановился при запуске дочернего процесса в macOS, для Firefox используется проверка Linux CI.

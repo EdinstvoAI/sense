@@ -24,7 +24,7 @@ const TURN = 2 * Math.PI;
 const GOLDEN_RATIO = 1.618033988749895;
 
 function clamp01(value: number): number {
-  if (value <= 0) return 0;
+  if (!Number.isFinite(value) || value <= 0) return 0;
   if (value >= 1) return 1;
   return value;
 }
@@ -57,8 +57,9 @@ export function boundaryMargin(baseValue: number): number {
 function primaryOscillator(seed: number, index: number, rateHz: number, sessionSeconds: number): number {
   const phaseA = hashSeed(seed, index * 2) * TURN;
   const phaseB = hashSeed(seed, index * 2 + 1) * TURN;
-  const t = Math.max(0, sessionSeconds);
-  const w1 = TURN * rateHz;
+  const t = Number.isFinite(sessionSeconds) && sessionSeconds > 0 ? sessionSeconds : 0;
+  const r = Number.isFinite(rateHz) && rateHz > 0 ? rateHz : 0;
+  const w1 = TURN * r;
   const w2 = w1 / GOLDEN_RATIO;
   return 0.65 * Math.sin(w1 * t + phaseA) + 0.35 * Math.sin(w2 * t + phaseB);
 }

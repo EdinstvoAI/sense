@@ -185,3 +185,30 @@ test('Конфликтующие комбинации параметров ра�
     }
   }
 });
+
+test('Защита от неконечных значений и глубокая заморозка спецификаций профилей', () => {
+  const broken = createNeutralParameters({ energy: Number.NaN, motion: Number.POSITIVE_INFINITY, variation: 1 });
+  for (const time of [Number.NaN, Number.POSITIVE_INFINITY, -5]) {
+    const result = evaluateProfileMatrix('fluid', broken, 42, time);
+    assertAllFiniteAndPositive(result.graphics, `broken.t=${time}.graphics`);
+    assertAllFiniteAndPositive(result.audio, `broken.t=${time}.audio`);
+    for (const name of PARAMETER_NAMES) {
+      assert.ok(Number.isFinite(result.effective[name]), `${name} должен быть конечным при сбойном входе`);
+      assert.ok(result.effective[name] >= 0 && result.effective[name] <= 1, `${name} должен оставаться в [0, 1]`);
+    }
+  }
+
+  for (const profile of PROFILE_IDS) {
+    const spec = PROFILE_VARIATION_SPECS[profile];
+    assert.ok(Object.isFrozen(spec));
+    assert.ok(Object.isFrozen(spec.maxAmplitude));
+    assert.ok(Object.isFrozen(spec.rateHz));
+    assert.ok(Object.isFrozen(spec.couplings));
+    for (const list of Object.values(spec.couplings)) {
+      assert.ok(Object.isFrozen(list));
+      for (const item of list) {
+        assert.ok(Object.isFrozen(item));
+      }
+    }
+  }
+});

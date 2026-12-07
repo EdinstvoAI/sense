@@ -178,18 +178,20 @@ export function sampleGraphicsTargets(
   time: number,
   profile: ProfileId = 'fluid',
 ): MutableGraphicsTargets {
+  const safeProfile: ProfileId = Object.hasOwn(PROFILE_VARIATION_SPECS, profile) ? profile : 'fluid';
   const baseParams = {} as ParametersBuffer;
   const effective = {} as ParametersBuffer;
   const phases = {} as PhaseBuffer;
   const graphics = {} as MutableGraphicsTargets;
   const audio = {} as MutableAudioTargets;
   writeTrajectory(segment, time, baseParams, phases);
-  writeEffectiveParameters(baseParams, PROFILE_VARIATION_SPECS[profile], probePlan.spatialSeed, time, effective);
-  writeProfileTargets(profile, effective, graphics, audio);
+  writeEffectiveParameters(baseParams, PROFILE_VARIATION_SPECS[safeProfile], probePlan.spatialSeed, time, effective);
+  writeProfileTargets(safeProfile, effective, graphics, audio);
   return graphics;
 }
 
 export function createRichSoundSampler(profile: ProfileId = 'fluid') {
+  const safeProfile: ProfileId = Object.hasOwn(PROFILE_VARIATION_SPECS, profile) ? profile : 'fluid';
   const baseParams = {} as ParametersBuffer;
   const effective = {} as ParametersBuffer;
   const phases = {} as PhaseBuffer;
@@ -199,10 +201,10 @@ export function createRichSoundSampler(profile: ProfileId = 'fluid') {
   const audio = {} as MutableAudioTargets;
   return (segment: Trajectory, time: number, output: RichSoundControls): void => {
     writeTrajectory(segment, time, baseParams, phases);
-    writeEffectiveParameters(baseParams, PROFILE_VARIATION_SPECS[profile], probePlan.spatialSeed, time, effective);
+    writeEffectiveParameters(baseParams, PROFILE_VARIATION_SPECS[safeProfile], probePlan.spatialSeed, time, effective);
     writeSpace(effective, phases, frame);
     writeSound(frame, baseSound);
-    writeProfileTargets(profile, effective, graphics, audio);
+    writeProfileTargets(safeProfile, effective, graphics, audio);
     output.frequency = audio.baseFrequencyHz;
     output.gain = audio.masterGain;
     output.pan = baseSound.pan;

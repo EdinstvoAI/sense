@@ -126,8 +126,8 @@ class ProfileOscillator extends AudioWorkletProcessor {
 
         const outL = Math.tanh(this.lpLeft * (leftA + (leftB - leftA) * mix) * 1.6);
         const outR = Math.tanh(this.lpRight * (rightA + (rightB - rightA) * mix) * 1.6);
-        left[index] = outL;
-        right[index] = outR;
+        left[index] = Number.isFinite(outL) ? outL : 0;
+        right[index] = Number.isFinite(outR) ? outR : 0;
 
         const baseInc = turn * freq / sampleRate;
         this.phases[0] = (this.phases[0] + baseInc) % turn;

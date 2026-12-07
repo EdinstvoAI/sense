@@ -66,12 +66,13 @@ interface ProfileWeights {
 }
 
 function clamp01(value: number): number {
-  if (value <= 0) return 0;
+  if (!Number.isFinite(value) || value <= 0) return 0;
   if (value >= 1) return 1;
   return value;
 }
 
 function clampRange(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return (min + max) * 0.5;
   if (value <= min) return min;
   if (value >= max) return max;
   return value;
@@ -88,10 +89,14 @@ function logMix(minHz: number, maxHz: number, ratio: number): number {
 }
 
 function freezeSpec(spec: VariationSpec): VariationSpec {
+  const frozenCouplings = {} as Record<keyof VariationSpec['couplings'], readonly { readonly source: keyof VariationSpec['couplings']; readonly weight: number }[]>;
+  for (const key of Object.keys(spec.couplings) as Array<keyof VariationSpec['couplings']>) {
+    frozenCouplings[key] = Object.freeze(spec.couplings[key].map((item) => Object.freeze({ ...item })));
+  }
   return Object.freeze({
-    maxAmplitude: Object.freeze(spec.maxAmplitude),
-    rateHz: Object.freeze(spec.rateHz),
-    couplings: Object.freeze(spec.couplings),
+    maxAmplitude: Object.freeze({ ...spec.maxAmplitude }),
+    rateHz: Object.freeze({ ...spec.rateHz }),
+    couplings: Object.freeze(frozenCouplings),
   });
 }
 

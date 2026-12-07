@@ -1,10 +1,11 @@
-import { base, initialTrajectory, next, prepareTransition, probePlan, sampleSpace, soundControls, trajectoryAt } from './.generated/examples/profile-prototype/probe.js';
+import { base, initialTrajectory, next, prepareTransition, probePlan, sampleGraphicsTargets, sampleSpace, soundControls, trajectoryAt } from './.generated/examples/profile-prototype/probe.js';
 import { createField } from './field.js';
 import { createStatistics } from './statistics.js';
 
 const canvas = document.querySelector('canvas');
 const status = document.querySelector('#status');
 const method = document.querySelector('#method');
+const profileSelect = document.querySelector('#profile');
 const quality = document.querySelector('#quality');
 const startButton = document.querySelector('#start');
 const updateButton = document.querySelector('#update');
@@ -79,9 +80,11 @@ function render(session, stamp) {
     }
     const segment = segmentAt(session, time);
     const frame = sampleSpace(segment, time);
+    const profileId = profileSelect?.value || 'fluid';
+    const targets = sampleGraphicsTargets(segment, time, profileId);
     session.activeEnergy = trajectoryAt(segment, time).effective.energy;
     const before = performance.now();
-    const gpuMs = session.field.draw(time, frame, probePlan.graphics.seed, Number(method.value));
+    const gpuMs = session.field.draw(time, frame, probePlan.graphics.seed, Number(method.value), targets);
     session.submission.push(performance.now() - before);
     if (gpuMs !== null) session.gpu.push(gpuMs);
     session.frames += 1;
@@ -176,8 +179,9 @@ async function start() {
     if (!canFinishPreparation(attempt)) return;
     const epoch = audio.currentTime + 0.1;
     const initial = initialTrajectory(probePlan.spatialSeed, base);
+    const profileId = profileSelect?.value || 'fluid';
     const node = attempt.node = new AudioWorkletNode(audio, 'profile-oscillator', {
-      numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { initial, epoch },
+      numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { initial, epoch, profile: profileId },
     });
     resources.nodes += 1;
     const analyser = audio.createAnalyser();

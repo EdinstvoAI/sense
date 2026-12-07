@@ -1,7 +1,20 @@
-import { createProfileRegistry, deriveSeed, interpolate } from '../../packages/profiles/src/index.js';
-import type { ProfileDefinition, ProfileSample, SpatialFrame } from '../../packages/profiles/src/index.js';
-import { PARAMETER_NAMES } from '../../packages/parameters/src/index.js';
+import {
+  PROFILE_VARIATION_SPECS,
+  createProfileRegistry,
+  deriveSeed,
+  interpolate,
+  writeProfileTargets,
+} from '../../packages/profiles/src/index.js';
+import type {
+  MutableAudioTargets,
+  MutableGraphicsTargets,
+  ProfileDefinition,
+  ProfileSample,
+  SpatialFrame,
+} from '../../packages/profiles/src/index.js';
+import { PARAMETER_NAMES, writeEffectiveParameters } from '../../packages/parameters/src/index.js';
 import type { ParameterName, SemanticParameters } from '../../packages/parameters/src/index.js';
+import type { ProfileId } from '../../packages/scenes/src/index.js';
 
 const turn = 2 * Math.PI;
 type Phases = { readonly horizontal: number; readonly vertical: number; readonly pulse: number };
@@ -146,5 +159,60 @@ export function createSoundSampler() {
     writeTrajectory(segment, time, effective, phases);
     writeSpace(effective, phases, frame);
     writeSound(frame, output);
+  };
+}
+
+export interface RichSoundControls extends SoundControls {
+  harmonicRichness: number;
+  harmonicSpread: number;
+  filterCutoffHz: number;
+  filterResonance: number;
+  textureNoiseGain: number;
+  pulseDepth: number;
+  stereoWidth: number;
+  reverbMix: number;
+}
+
+export function sampleGraphicsTargets(
+  segment: Trajectory,
+  time: number,
+  profile: ProfileId = 'fluid',
+): MutableGraphicsTargets {
+  const baseParams = {} as ParametersBuffer;
+  const effective = {} as ParametersBuffer;
+  const phases = {} as PhaseBuffer;
+  const graphics = {} as MutableGraphicsTargets;
+  const audio = {} as MutableAudioTargets;
+  writeTrajectory(segment, time, baseParams, phases);
+  writeEffectiveParameters(baseParams, PROFILE_VARIATION_SPECS[profile], probePlan.spatialSeed, time, effective);
+  writeProfileTargets(profile, effective, graphics, audio);
+  return graphics;
+}
+
+export function createRichSoundSampler(profile: ProfileId = 'fluid') {
+  const baseParams = {} as ParametersBuffer;
+  const effective = {} as ParametersBuffer;
+  const phases = {} as PhaseBuffer;
+  const frame = {} as FrameBuffer;
+  const baseSound = {} as SoundControls;
+  const graphics = {} as MutableGraphicsTargets;
+  const audio = {} as MutableAudioTargets;
+  return (segment: Trajectory, time: number, output: RichSoundControls): void => {
+    writeTrajectory(segment, time, baseParams, phases);
+    writeEffectiveParameters(baseParams, PROFILE_VARIATION_SPECS[profile], probePlan.spatialSeed, time, effective);
+    writeSpace(effective, phases, frame);
+    writeSound(frame, baseSound);
+    writeProfileTargets(profile, effective, graphics, audio);
+    output.frequency = audio.baseFrequencyHz;
+    output.gain = audio.masterGain;
+    output.pan = baseSound.pan;
+    output.harmonicRichness = audio.harmonicRichness;
+    output.harmonicSpread = audio.harmonicSpread;
+    output.filterCutoffHz = audio.filterCutoffHz;
+    output.filterResonance = audio.filterResonance;
+    output.textureNoiseGain = audio.textureNoiseGain;
+    output.pulseDepth = audio.pulseDepth;
+    output.stereoWidth = audio.stereoWidth;
+    output.reverbMix = audio.reverbMix;
   };
 }

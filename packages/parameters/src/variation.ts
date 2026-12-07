@@ -19,9 +19,11 @@ export interface VariationSpec {
 }
 
 export type MutableParameters = Record<ParameterName, number>;
+export type VariationScratch = Record<VaryingParameterName, number>;
 
 const TURN = 2 * Math.PI;
 const GOLDEN_RATIO = 1.618033988749895;
+const OSCILLATOR_DERIVATIVE_FACTOR = 0.65 + 0.35 / GOLDEN_RATIO;
 
 function clamp01(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
@@ -34,6 +36,17 @@ function hashSeed(seed: number, index: number): number {
   value = Math.imul(value ^ (value >>> 16), 0x85ebca6b) >>> 0;
   value = Math.imul(value ^ (value >>> 13), 0xc2b2ae35) >>> 0;
   return ((value ^ (value >>> 16)) >>> 0) / 0x100000000;
+}
+
+/**
+ * Создаёт локальный рабочий буфер для неаллоцирующего расчёта variation.
+ */
+export function createVariationScratch(): VariationScratch {
+  const scratch = {} as VariationScratch;
+  for (const name of VARYING_PARAMETER_NAMES) {
+    scratch[name] = 0;
+  }
+  return scratch;
 }
 
 /**
@@ -65,15 +78,59 @@ function primaryOscillator(seed: number, index: number, rateHz: number, sessionS
 }
 
 /**
- * Вычисляет верхнюю оценку скорости автономного изменения параметра (в единицах/с).
+ * Вычисляет строгую верхнюю оценку скорости автономного изменения параметра
+ * при постоянной базе (в единицах/с) с учётом частот всех связанных источников,
+ * кривой variation и сужения у границ [0, 1].
  */
-export function maxVariationRate(spec: VariationSpec, name: VaryingParameterName): number {
-  return TURN * spec.rateHz[name] * spec.maxAmplitude[name];
+export function maxVariationRate(
+  spec: VariationSpec,
+  name: VaryingParameterName,
+  baseValue = 0.5,
+  variation = 1,
+): number {
+  const amplitude = Math.min(0.25, Math.max(0, spec.maxAmplitude[name]));
+  const couplings = spec.couplings[name];
+  let weightedRate = Math.max(0, spec.rateHz[name]);
+  let norm = 1;
+  for (let i = 0; i < couplings.length; i += 1) {
+    const { source, weight } = couplings[i];
+    const absWeight = Math.abs(weight);
+    weightedRate += absWeight * Math.max(0, spec.rateHz[source]);
+    norm += absWeight;
+  }
+  const effectiveRate = weightedRate / norm;
+  return amplitude * TURN * OSCILLATOR_DERIVATIVE_FACTOR * effectiveRate
+    * variationCurve(variation) * boundaryMargin(baseValue);
+}
+
+/**
+ * Вычисляет верхнюю оценку скорости изменения эффективного параметра во время
+ * плавного перехода базы и/или variation длительностью duration секунд.
+ */
+export function maxTransitionVariationRate(
+  spec: VariationSpec,
+  name: VaryingParameterName,
+  fromBase: number,
+  toBase: number,
+  fromVariation: number,
+  toVariation: number,
+  duration: number,
+): number {
+  const steadyMax = maxVariationRate(spec, name, 0.5, Math.max(clamp01(fromVariation), clamp01(toVariation)));
+  if (!Number.isFinite(duration) || duration <= 0) return Number.POSITIVE_INFINITY;
+  const maxSmoothDeriv = 1.5 / duration;
+  const deltaBase = Math.abs(clamp01(toBase) - clamp01(fromBase));
+  const deltaVar = Math.abs(clamp01(toVariation) - clamp01(fromVariation));
+  const amplitude = Math.min(0.25, Math.max(0, spec.maxAmplitude[name]));
+  // Производная 4b(1-b) ограничена 4, производная variationCurve ограничена 1.5.
+  return deltaBase * maxSmoothDeriv * (1 + 4 * amplitude)
+    + amplitude * 1.5 * deltaVar * maxSmoothDeriv
+    + steadyMax;
 }
 
 /**
  * Записывает эффективные параметры с учётом автономного дрейфа variation
- * без выделения новых объектов, не изменяя исходную базу.
+ * без выделения новых объектов при передаче scratch, не изменяя исходную базу.
  */
 export function writeEffectiveParameters(
   base: SemanticParameters,
@@ -81,6 +138,7 @@ export function writeEffectiveParameters(
   seed: number,
   sessionSeconds: number,
   output: MutableParameters,
+  scratch?: VariationScratch,
 ): void {
   const v = clamp01(base.variation);
   output.variation = v;
@@ -92,7 +150,7 @@ export function writeEffectiveParameters(
   }
 
   const curve = variationCurve(v);
-  const rawSignals = {} as Record<VaryingParameterName, number>;
+  const rawSignals = scratch ?? createVariationScratch();
   for (let i = 0; i < VARYING_PARAMETER_NAMES.length; i += 1) {
     const name = VARYING_PARAMETER_NAMES[i];
     rawSignals[name] = primaryOscillator(seed, i, spec.rateHz[name], sessionSeconds);

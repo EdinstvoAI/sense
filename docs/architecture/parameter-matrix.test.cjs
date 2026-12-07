@@ -5,8 +5,11 @@ const {
   PARAMETER_NAMES,
   VARYING_PARAMETER_NAMES,
   boundaryMargin,
+  createVariationScratch,
+  maxTransitionVariationRate,
   maxVariationRate,
   sampleVariation,
+  variationCurve,
   writeEffectiveParameters,
 } = require('./.generated/parameters/src/index.js');
 const {
@@ -15,6 +18,7 @@ const {
   writeProfileTargets,
 } = require('./.generated/profiles/src/index.js');
 const { PROFILE_IDS } = require('./.generated/scenes/src/index.js');
+const prototypeModule = import('../../examples/profile-prototype/.generated/examples/profile-prototype/probe.js');
 
 function createNeutralParameters(overrides = {}) {
   const base = {};
@@ -210,5 +214,248 @@ test('Защита от неконечных значений и глубока�
         assert.ok(Object.isFrozen(item));
       }
     }
+  }
+});
+
+test('Документированные знаки, монотонность и сетка [0, 0.25, 0.5, 0.75, 1] для всех 7 профилей', () => {
+  const directionalExpectations = {
+    energy: { graphics: [['fieldContrast', 1], ['warpAmount', 1], ['motionSpeed', 1], ['pulseAmplitude', 1], ['accentSaturation', 1], ['paletteLuminance', 1], ['elementDensity', 1]], audio: [['baseFrequencyHz', 1], ['harmonicRichness', 1], ['filterCutoffHz', 1], ['pulseDepth', 1], ['masterGain', 1]] },
+    valence: { graphics: [['paletteLuminance', 1], ['accentSaturation', 1], ['paletteTemperature', 1]], audio: [['baseFrequencyHz', 1], ['filterCutoffHz', 1], ['harmonicSpread', -1], ['reverbMix', 1]] },
+    tension: { graphics: [['fieldContrast', 1], ['refraction', 1], ['accentSaturation', 1], ['blurDepth', -1], ['formSoftness', -1], ['paletteLuminance', -1], ['layerSeparation', -1], ['paletteTemperature', -1], ['pulseAmplitude', 1]], audio: [['harmonicSpread', 1], ['filterResonance', 1], ['filterCutoffHz', 1], ['envelopeAttackSec', -1], ['baseFrequencyHz', 1]] },
+    warmth: { graphics: [['paletteTemperature', 1], ['blurDepth', 1], ['formSoftness', 1], ['paletteLuminance', 1]], audio: [['baseFrequencyHz', -1], ['filterCutoffHz', -1], ['harmonicRichness', 1]] },
+    depth: { graphics: [['layerSeparation', 1], ['blurDepth', 1], ['refraction', 1], ['formSoftness', 1], ['grainAmount', 1], ['elementDensity', 1], ['fieldContrast', -1]], audio: [['reverbMix', 1], ['stereoWidth', 1], ['envelopeAttackSec', 1], ['envelopeReleaseSec', 1], ['filterCutoffHz', -1], ['masterGain', -1], ['baseFrequencyHz', -1]] },
+    density: { graphics: [['elementDensity', 1], ['layerSeparation', 1], ['grainAmount', 1]], audio: [['textureNoiseGain', 1], ['masterGain', 1], ['stereoWidth', 1]] },
+    organic: { graphics: [['warpAmount', 1], ['formSoftness', 1], ['blurDepth', 1], ['paletteTemperature', 1], ['grainAmount', 1], ['refraction', -1]], audio: [['textureNoiseGain', 1], ['envelopeAttackSec', 1], ['envelopeReleaseSec', 1], ['harmonicSpread', 1], ['filterResonance', -1]] },
+    motion: { graphics: [['motionSpeed', 1], ['warpAmount', 1]], audio: [['filterCutoffHz', 1], ['pulseDepth', 1], ['stereoWidth', 1], ['textureNoiseGain', 1]] },
+    complexity: { graphics: [['refraction', 1], ['elementDensity', 1], ['layerSeparation', 1], ['fieldContrast', 1], ['warpAmount', 1], ['motionSpeed', 1]], audio: [['harmonicRichness', 1], ['harmonicSpread', 1], ['filterResonance', 1]] },
+    rhythm: { graphics: [['pulseAmplitude', 1], ['motionSpeed', 1], ['refraction', 1], ['formSoftness', -1], ['blurDepth', -1], ['accentSaturation', 1], ['warpAmount', 1]], audio: [['pulseDepth', 1], ['filterResonance', 1], ['harmonicRichness', 1], ['baseFrequencyHz', 1], ['envelopeAttackSec', -1], ['envelopeReleaseSec', -1], ['reverbMix', -1], ['masterGain', 1], ['textureNoiseGain', -1]] },
+  };
+  const grid = [0, 0.25, 0.5, 0.75, 1];
+  const bounds = {
+    graphics: { fieldContrast: [0.15, 0.92], blurDepth: [0.12, 0.95], refraction: [0.10, 0.92],
+      layerSeparation: [0.10, 0.95], formSoftness: [0.18, 0.96], warpAmount: [0.05, 0.95],
+      elementDensity: [0.12, 0.95], motionSpeed: [0.04, 1.10], pulseAmplitude: [0.03, 0.58],
+      paletteTemperature: [0.05, 0.95], paletteLuminance: [0.18, 0.92], accentSaturation: [0.18, 0.88], grainAmount: [0.01, 0.06] },
+    audio: { baseFrequencyHz: [73.42, 329.63], filterCutoffHz: [260, 3600], harmonicRichness: [0.22, 0.96],
+      harmonicSpread: [0.05, 0.92], filterResonance: [0.12, 0.82], textureNoiseGain: [0.03, 0.36],
+      envelopeAttackSec: [0.06, 1.10], envelopeReleaseSec: [0.20, 1.80], pulseDepth: [0.04, 0.76],
+      stereoWidth: [0.15, 0.95], reverbMix: [0.15, 0.85], masterGain: [0.08, 0.28] },
+  };
+
+  for (const profile of PROFILE_IDS) {
+    for (const [param, checks] of Object.entries(directionalExpectations)) {
+      const samples = grid.map((value) =>
+        evaluateProfileMatrix(profile, createNeutralParameters({ [param]: value, variation: 0 }), 42, 0));
+      for (const [output, targets] of Object.entries(checks)) {
+        let changed = false;
+        for (const [key, sign] of targets) {
+          const [low, high] = bounds[output][key];
+          const values = samples.map((sample) => sample[output][key]);
+          for (let i = 0; i < values.length; i += 1) {
+            assert.ok(values[i] >= low && values[i] <= high, `${profile}.${param} → ${output}.${key}: диапазон`);
+            if (i === 0) continue;
+            const step = sign * (values[i] - values[i - 1]);
+            assert.ok(step >= -1e-12, `${profile}.${param} → ${output}.${key}: знак на шаге ${grid[i]}`);
+            if (Math.abs(step) < 1e-12) {
+              assert.ok(Math.abs(values[i] - low) < 1e-12 || Math.abs(values[i] - high) < 1e-12,
+                `${profile}.${param} → ${output}.${key}: насыщение вне границы`);
+            }
+            changed ||= step > 1e-12;
+          }
+        }
+        assert.ok(changed, `${profile}.${param}: есть направленное влияние на ${output}`);
+      }
+    }
+  }
+});
+
+test('Численная производная variation укладывается в пределы с постоянной и меняющейся базой', async () => {
+  const { initialTrajectory, prepareTransition, trajectoryAt } = await prototypeModule;
+  const dt = 0.001;
+  const base = createNeutralParameters({ energy: 0.4, motion: 0.65, tension: 0.35, variation: 0.85 });
+
+  for (const profile of PROFILE_IDS) {
+    const spec = PROFILE_VARIATION_SPECS[profile];
+    for (const seed of [13, 13605]) {
+      for (const time of [0, 60, 1800]) {
+        const a = sampleVariation(base, spec, seed, time);
+        const b = sampleVariation(base, spec, seed, time + dt);
+        for (const name of VARYING_PARAMETER_NAMES) {
+          const empiricalRate = Math.abs(b[name] - a[name]) / dt;
+          const theoreticalBound = maxVariationRate(spec, name, base[name], base.variation);
+          assert.ok(
+            empiricalRate <= theoreticalBound + 1e-5,
+            `${profile} t=${time} ${name}: эмпирическая скорость ${empiricalRate} > предела ${theoreticalBound}`,
+          );
+        }
+      }
+    }
+    const from = createNeutralParameters({ energy: 0.2, variation: 0.2 });
+    const to = createNeutralParameters({ energy: 0.8, warmth: 0.05, density: 1, variation: 1 });
+    for (const seed of [13, 13605]) {
+      for (const time of [0, 60, 1800]) {
+        const transition = prepareTransition(initialTrajectory(seed, from), time, to, 0.7);
+        for (let offset = 0; offset < 0.7; offset += 0.017) {
+          const t = time + offset;
+          const a = sampleVariation(trajectoryAt(transition, t).effective, spec, seed, t);
+          const b = sampleVariation(trajectoryAt(transition, t + dt).effective, spec, seed, t + dt);
+          for (const name of VARYING_PARAMETER_NAMES) {
+            const bound = maxTransitionVariationRate(spec, name, from[name], to[name], from.variation, to.variation, 0.7);
+            assert.ok(Math.abs(b[name] - a[name]) / dt <= bound + 1e-5, `${profile} t=${t} ${name}: предел перехода`);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('Опорные значения, насыщение и численный эффект конфликтов', () => {
+  const zero = Object.fromEntries(PARAMETER_NAMES.map((name) => [name, 0]));
+  const evaluate = (patch) => evaluateProfileMatrix('geometric', { ...zero, ...patch }, 42, 0);
+  const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-12, `${actual} ≠ ${expected}`);
+  const quiet = evaluate({});
+  close(quiet.graphics.motionSpeed, 0.072);
+  close(quiet.graphics.elementDensity, 0.15);
+  close(quiet.audio.baseFrequencyHz, 130.81 * (293.66 / 130.81) ** 0.18);
+  close(evaluate({ density: 1 }).graphics.elementDensity, 0.553);
+  close(evaluate({ density: 1, depth: 1 }).graphics.elementDensity, 0.77);
+  close(evaluate({ energy: 1, motion: 0 }).graphics.pulseAmplitude, 0.188);
+  close(evaluate({ energy: 0, motion: 1 }).graphics.motionSpeed, 0.486);
+  close(evaluate({ energy: 1, valence: 1, warmth: 1 }).graphics.paletteLuminance, 0.92);
+  close(evaluate({ energy: 1, complexity: 1, density: 1, depth: 1 }).graphics.elementDensity, 0.95);
+  close(evaluate({ energy: 1, rhythm: 1, density: 1 }).audio.masterGain, 0.28);
+  close(evaluate({ rhythm: 1 }).audio.envelopeAttackSec, 0.06);
+  close(evaluate({ energy: 1, valence: 1, tension: 1, motion: 1 }).audio.filterCutoffHz, 3400);
+});
+
+test('Variation на сетке: амплитудный закон для обоих направлений всех профилей', () => {
+  for (const profile of PROFILE_IDS) {
+    for (const seed of [13, 13605]) {
+      for (const time of [0, 60, 1800]) {
+        const evaluate = (variation) => evaluateProfileMatrix(profile, createNeutralParameters({ variation }), seed, time);
+        const still = evaluate(0);
+        const full = evaluate(1);
+        for (const [level, scale] of [[0.25, 0.0859375], [0.5, 0.3125], [0.75, 0.6328125]]) {
+          const sample = evaluate(level);
+          for (const name of VARYING_PARAMETER_NAMES) {
+            const predicted = still.effective[name] + scale * (full.effective[name] - still.effective[name]);
+            assert.ok(Math.abs(sample.effective[name] - predicted) < 1e-12, `${profile}.${name} variation=${level}`);
+          }
+          for (const kind of ['graphics', 'audio']) {
+            assert.ok(Object.keys(sample[kind]).some((key) => Math.abs(sample[kind][key] - still[kind][key]) > 1e-5),
+              `${profile}: дрейф должен проявиться в ${kind} на t=${time} с seed=${seed}`);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('Независимые аналитические инварианты и мутационная проверка дефектов', () => {
+  // Опорные точки, выведенные из контракта, включая асимметричное значение кривой.
+  for (const [input, curve, margin] of [[0, 0, 0], [0.25, 0.0859375, 0.75],
+    [0.5, 0.3125, 1], [0.75, 0.6328125, 0.75], [1, 1, 0]]) {
+    assert.equal(variationCurve(input), curve);
+    assert.equal(boundaryMargin(input), margin);
+  }
+
+  // Мутационная проверка: обнуление связи в couplings должно менять результат при variation=1.
+  const fluidSpec = PROFILE_VARIATION_SPECS.fluid;
+  // fluid.energy: 0.045 Гц; связи с motion (0.25 × 0.062) и density (0.15 × 0.048).
+  const expectedRate = 0.10 * Math.PI * 2 * (0.65 + 0.35 / ((1 + Math.sqrt(5)) / 2)) * (0.0677 / 1.4);
+  assert.ok(Math.abs(maxVariationRate(fluidSpec, 'energy') - expectedRate) < 1e-12, 'Верхняя оценка включает частоты связей');
+  assert.equal(maxVariationRate(fluidSpec, 'energy', 1, 0.5), 0);
+  assert.equal(maxVariationRate(fluidSpec, 'energy', 0.5, 0), 0);
+  const uncoupledSpec = {
+    ...fluidSpec,
+    couplings: Object.fromEntries(VARYING_PARAMETER_NAMES.map((n) => [n, []])),
+  };
+  const base = createNeutralParameters({ variation: 1 });
+  const withCoupling = sampleVariation(base, fluidSpec, 42, 17.5);
+  const withoutCoupling = sampleVariation(base, uncoupledSpec, 42, 17.5);
+  const expectedSignal = ((withoutCoupling.energy - 0.5) / 0.10 + 0.25 * (withoutCoupling.motion - 0.5) / 0.15
+    + 0.15 * (withoutCoupling.density - 0.5) / 0.11) / 1.40;
+  assert.ok(Math.abs(withCoupling.energy - (0.5 + 0.10 * expectedSignal)) < 1e-12, 'Нормированные связи fluid.energy');
+  assert.ok(Math.abs(withCoupling.energy - withoutCoupling.energy) > 1e-4, 'Обнуление связи должно обнаруживаться');
+
+  // Переиспользуемый scratch даёт идентичный результат и не мутирует вход.
+  const scratch = createVariationScratch();
+  const out = {};
+  writeEffectiveParameters(base, fluidSpec, 42, 17.5, out, scratch);
+  assert.deepEqual(out, withCoupling);
+});
+
+test('Буферы прототипа изолированы по sampler, профилю и seed', async () => {
+  const { base, initialTrajectory, probePlan, resolveProfileId, createGraphicsSampler, createRichSoundSampler } = await prototypeModule;
+  assert.equal(resolveProfileId('unknown-profile'), 'fluid');
+  assert.equal(resolveProfileId('resonance'), 'resonance');
+
+  const seed = probePlan.spatialSeed;
+  const segment = initialTrajectory(seed, base);
+  const sampler = createRichSoundSampler('resonance', seed);
+  const graphicsSampler = createGraphicsSampler('resonance', seed);
+  const otherSampler = createGraphicsSampler('fluid', seed + 1);
+  const snapshot = graphicsSampler(segment, 12.5);
+  const fixedContrast = snapshot.graphics.fieldContrast;
+  assert.notStrictEqual(otherSampler(segment, 16).graphics, snapshot.graphics);
+  assert.equal(snapshot.graphics.fieldContrast, fixedContrast);
+  assert.strictEqual(graphicsSampler(segment, 15).graphics, snapshot.graphics);
+  const buf = {};
+  sampler(segment, 12.5, buf);
+  const expected = evaluateProfileMatrix('resonance', base, seed, 12.5);
+  assert.equal(buf.frequency, expected.audio.baseFrequencyHz);
+  assert.equal(buf.envelopeAttackSec, expected.audio.envelopeAttackSec);
+  assert.notEqual(buf.frequency, evaluateProfileMatrix('resonance', base, seed + 1, 12.5).audio.baseFrequencyHz);
+});
+
+test('Каждая акустическая цель матрицы изменяет сигнал реального DSP', async () => {
+  const { base, initialTrajectory, probePlan } = await prototypeModule;
+  let Processor;
+  globalThis.sampleRate = 48000;
+  globalThis.currentFrame = 0;
+  globalThis.AudioWorkletProcessor = class {
+    port = { postMessage() {} };
+  };
+  globalThis.registerProcessor = (_name, implementation) => { Processor = implementation; };
+  try {
+    await import('../../examples/profile-prototype/oscillator.js');
+    const seed = probePlan.spatialSeed;
+    const options = { initial: initialTrajectory(seed, { ...base, variation: 0 }), epoch: 0, profile: 'resonance', seed };
+    function render(target, value) {
+      globalThis.currentFrame = 0;
+      const processor = new Processor({ processorOptions: options });
+      const sample = processor.richSampler;
+      if (target) {
+        processor.richSampler = (segment, time, controls) => {
+          sample(segment, time, controls);
+          controls[target] = value;
+        };
+      }
+      const inputs = [];
+      const left = new Float32Array(128);
+      const right = new Float32Array(128);
+      const output = [[left, right]];
+      const waveform = new Float32Array(240 * 128);
+      for (let block = 0; block < 240; block += 1) {
+        assert.ok(processor.process(inputs, output), 'DSP завершил работу до конца теста');
+        waveform.set(left, block * 128);
+        globalThis.currentFrame += 128;
+      }
+      return waveform;
+    }
+    const reference = render();
+    assert.ok(reference.some((sample) => Math.abs(sample) > 0.001), 'Исходный сигнал должен быть слышимым');
+    for (const [target, sample] of Object.entries({ frequency: 190, gain: 0.08, harmonicRichness: 0.22,
+      harmonicSpread: 0.85, filterCutoffHz: 300, filterResonance: 0.82, textureNoiseGain: 0.32,
+      envelopeAttackSec: 1.10, envelopeReleaseSec: 1.80, pulseDepth: 0.76, stereoWidth: 0.95, reverbMix: 0.85 })) {
+      const waveform = render(target, sample);
+      assert.ok(waveform.some((value, index) => Math.abs(value - reference[index]) > 1e-6),
+        `${target}: изменение цели должно отражаться на выходных сэмплах DSP`);
+    }
+  } finally {
+    delete globalThis.sampleRate;
+    delete globalThis.currentFrame;
+    delete globalThis.AudioWorkletProcessor;
+    delete globalThis.registerProcessor;
   }
 });

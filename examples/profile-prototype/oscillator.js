@@ -1,4 +1,4 @@
-import { createRichSoundSampler, createSoundSampler } from './.generated/examples/profile-prototype/probe.js';
+import { createRichSoundSampler, resolveProfileId } from './.generated/examples/profile-prototype/probe.js';
 
 const turn = 2 * Math.PI;
 const panScale = Math.PI / 4;
@@ -6,20 +6,20 @@ const panScale = Math.PI / 4;
 class ProfileOscillator extends AudioWorkletProcessor {
   constructor({ processorOptions }) {
     super();
-    const { initial, pending, epoch, profile = 'fluid' } = processorOptions;
+    const { initial, pending, epoch, profile = 'fluid', seed } = processorOptions;
+    this.profile = resolveProfileId(profile);
+    this.seed = seed;
     this.segment = initial;
     this.pending = pending;
     this.authorized = Boolean(pending);
     this.epoch = epoch;
     this.phases = new Float64Array(4);
     this.blocks = 0;
-    this.sampler = createSoundSampler();
-    this.richSampler = createRichSoundSampler(profile);
-    this.a = { frequency: 0, gain: 0, pan: 0 };
-    this.b = { frequency: 0, gain: 0, pan: 0 };
+    this.richSampler = createRichSoundSampler(this.profile, this.seed);
     this.richA = {
       frequency: 110, gain: 0.14, pan: 0, harmonicRichness: 0.6, harmonicSpread: 0.2,
       filterCutoffHz: 900, filterResonance: 0.3, textureNoiseGain: 0.12,
+      envelopeAttackSec: 0.25, envelopeReleaseSec: 0.6,
       pulseDepth: 0.25, stereoWidth: 0.5, reverbMix: 0.4,
     };
     this.richB = { ...this.richA };
@@ -27,8 +27,18 @@ class ProfileOscillator extends AudioWorkletProcessor {
     this.pink0 = 0;
     this.pink1 = 0;
     this.pink2 = 0;
-    this.lpLeft = 0;
-    this.lpRight = 0;
+    // Состояние 2-полюсного State-Variable фильтра (lowpass + bandpass) для левого и правого каналов.
+    this.svfLowL = 0;
+    this.svfBandL = 0;
+    this.svfLowR = 0;
+    this.svfBandR = 0;
+    // Предвыделенные линии задержки для стерео-диффузии (без аллокаций в process()).
+    this.delayLenL = Math.max(256, Math.round(sampleRate * 0.037));
+    this.delayLenR = Math.max(256, Math.round(sampleRate * 0.053));
+    this.delayBufL = new Float32Array(this.delayLenL);
+    this.delayBufR = new Float32Array(this.delayLenR);
+    this.delayIdxL = 0;
+    this.delayIdxR = 0;
     this.clock = typeof globalThis.performance?.now === 'function' ? globalThis.performance : null;
     this.maxProcessingMs = 0;
     this.overBudget = 0;
@@ -48,11 +58,9 @@ class ProfileOscillator extends AudioWorkletProcessor {
     };
   }
 
-  controls(time, output, richOutput) {
+  controls(time, richOutput) {
     const segment = this.authorized && this.pending && time >= this.pending.at ? this.pending : this.segment;
-    const clampedTime = Math.max(0, time);
-    this.sampler(segment, clampedTime, output);
-    this.richSampler(segment, clampedTime, richOutput);
+    this.richSampler(segment, Math.max(0, time), richOutput);
   }
 
   nextPinkNoise() {
@@ -77,12 +85,10 @@ class ProfileOscillator extends AudioWorkletProcessor {
     try {
       if (this.fault) throw new Error('Введённый отказ аудиопроцессора.');
       const measure = this.clock?.now();
-      const a = this.a;
-      const b = this.b;
       const ra = this.richA;
       const rb = this.richB;
-      this.controls(start, a, ra);
-      this.controls(end, b, rb);
+      this.controls(start, ra);
+      this.controls(end, rb);
 
       const panA = (ra.pan * ra.stereoWidth + 1) * panScale;
       const panB = (rb.pan * rb.stereoWidth + 1) * panScale;
@@ -96,36 +102,64 @@ class ProfileOscillator extends AudioWorkletProcessor {
         const time = start + index / sampleRate;
         if (time < 0) continue;
         const mix = index * invLen;
-        const fade = Math.min(1, time / 0.14);
 
         const freq = ra.frequency + (rb.frequency - ra.frequency) * mix;
         const spread = ra.harmonicSpread + (rb.harmonicSpread - ra.harmonicSpread) * mix;
         const richness = ra.harmonicRichness + (rb.harmonicRichness - ra.harmonicRichness) * mix;
         const cutoff = ra.filterCutoffHz + (rb.filterCutoffHz - ra.filterCutoffHz) * mix;
+        const resonance = ra.filterResonance + (rb.filterResonance - ra.filterResonance) * mix;
         const noiseAmt = ra.textureNoiseGain + (rb.textureNoiseGain - ra.textureNoiseGain) * mix;
+        const attack = Math.max(0.04, ra.envelopeAttackSec + (rb.envelopeAttackSec - ra.envelopeAttackSec) * mix);
+        const release = ra.envelopeReleaseSec + (rb.envelopeReleaseSec - ra.envelopeReleaseSec) * mix;
+        const releaseScale = Math.min(1, 0.65 + 0.35 * (release / 1.8));
         const pulseAmt = ra.pulseDepth + (rb.pulseDepth - ra.pulseDepth) * mix;
+        const reverbAmt = ra.reverbMix + (rb.reverbMix - ra.reverbMix) * mix;
 
+        const fade = Math.min(1, time / attack);
         const detune = 1 + 0.006 * spread;
         const breath = 1 - 0.25 * pulseAmt * (0.5 - 0.5 * Math.sin(time * 1.4));
 
-        // 4 согласованных гармонических/резонансных голоса: основной, мягкая квинта, октава и детюн-слой.
+        // 4 согласованных гармонических/резонансных голоса.
         const v0 = Math.sin(this.phases[0]);
         const v1 = Math.sin(this.phases[1]) * (0.42 * richness);
         const v2 = Math.sin(this.phases[2]) * (0.28 * richness);
         const v3 = Math.sin(this.phases[3]) * (0.22 * richness);
         const harmonicCore = (v0 + v1 + v2 + v3) * 0.52;
 
-        // Мягкий фильтрованный воздушный слой (розовый шум через однополюсный фильтр).
+        // Мягкий фильтрованный воздушный слой.
         const pink = this.nextPinkNoise() * noiseAmt * 0.65;
-        const alpha = Math.min(0.45, (turn * cutoff) / (sampleRate + turn * cutoff));
         const rawLeft = (harmonicCore + pink) * breath * fade;
         const rawRight = (harmonicCore + Math.sin(this.phases[3] + 0.7) * 0.12 * richness - pink * 0.6) * breath * fade;
 
-        this.lpLeft += alpha * (rawLeft - this.lpLeft);
-        this.lpRight += alpha * (rawRight - this.lpRight);
+        // Резонансный State-Variable фильтр (ограниченный f <= 0.45 для устойчивости).
+        const f = Math.min(0.45, 2 * Math.sin((Math.PI * Math.min(cutoff, sampleRate * 0.22)) / sampleRate));
+        const q = Math.max(0.25, 1.15 - 0.75 * resonance);
 
-        const outL = Math.tanh(this.lpLeft * (leftA + (leftB - leftA) * mix) * 1.6);
-        const outR = Math.tanh(this.lpRight * (rightA + (rightB - rightA) * mix) * 1.6);
+        this.svfLowL += f * this.svfBandL;
+        const hpL = rawLeft - this.svfLowL - q * this.svfBandL;
+        this.svfBandL += f * hpL;
+
+        this.svfLowR += f * this.svfBandR;
+        const hpR = rawRight - this.svfLowR - q * this.svfBandR;
+        this.svfBandR += f * hpR;
+
+        const filteredL = this.svfLowL + 0.18 * resonance * this.svfBandL;
+        const filteredR = this.svfLowR + 0.18 * resonance * this.svfBandR;
+
+        // Стерео-диффузия (reverbMix + releaseScale).
+        const delayedL = this.delayBufL[this.delayIdxL];
+        const delayedR = this.delayBufR[this.delayIdxR];
+        const feedback = 0.28 * releaseScale * reverbAmt;
+        this.delayBufL[this.delayIdxL] = filteredL + delayedR * feedback;
+        this.delayBufR[this.delayIdxR] = filteredR + delayedL * feedback;
+        this.delayIdxL = (this.delayIdxL + 1) % this.delayLenL;
+        this.delayIdxR = (this.delayIdxR + 1) % this.delayLenR;
+
+        const wetL = filteredL * (1 - 0.25 * reverbAmt) + delayedL * (0.35 * reverbAmt);
+        const wetR = filteredR * (1 - 0.25 * reverbAmt) + delayedR * (0.35 * reverbAmt);
+
+        const outL = Math.tanh(wetL * (leftA + (leftB - leftA) * mix) * 1.5);
+        const outR = Math.tanh(wetR * (rightA + (rightB - rightA) * mix) * 1.5);
         left[index] = Number.isFinite(outL) ? outL : 0;
         right[index] = Number.isFinite(outR) ? outR : 0;
 
@@ -151,7 +185,7 @@ class ProfileOscillator extends AudioWorkletProcessor {
       }
       if (this.blocks % 12 === 0) {
         this.port.postMessage({
-          type: 'sample', time: end, controls: b, blocks: this.blocks,
+          type: 'sample', time: end, controls: { ...rb }, profile: this.profile, seed: this.seed, blocks: this.blocks,
           maxProcessingMs: this.clock ? this.maxProcessingMs : null,
           overBudget: this.clock ? this.overBudget : null,
         });

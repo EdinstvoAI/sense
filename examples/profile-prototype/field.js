@@ -20,6 +20,9 @@ uniform float uRefraction;
 uniform float uLayers;
 uniform float uSoftness;
 uniform float uWarp;
+uniform float uDensity;
+uniform float uMotionSpeed;
+uniform float uPulseAmp;
 uniform float uTemp;
 uniform float uLuminance;
 uniform float uAccent;
@@ -62,14 +65,14 @@ float fbm(vec2 p) {
 float petalField(vec2 p, float t, float softness) {
   float r = length(p);
   float angle = atan(p.y, p.x);
-  float lobe = 0.14 * sin(angle * 3.0 + t * 0.4) + 0.07 * cos(angle * 5.0 - t * 0.3);
+  float lobe = (0.10 + 0.08 * uDensity) * sin(angle * (3.0 + floor(uDensity * 2.0)) + t * 0.4) + 0.07 * cos(angle * 5.0 - t * 0.3);
   float d1 = length(p - vec2(-0.18, 0.08) * uSpread) - (0.52 * uSpread + lobe * 0.5);
   float d2 = length(p - vec2(0.24, -0.06) * uSpread) - (0.44 * uSpread - lobe * 0.4);
   float k = 0.25 + 0.45 * softness;
   float h = clamp(0.5 + 0.5 * (d2 - d1) / k, 0.0, 1.0);
   float smin = mix(d2, d1, h) - k * h * (1.0 - h);
   float core = 1.0 - smoothstep(-0.18 - softness * 0.28, 0.24 + softness * 0.32, smin);
-  float fold = 0.5 + 0.5 * sin(r * 7.5 - t * 0.7 + angle * 2.0);
+  float fold = 0.5 + 0.5 * sin(r * (5.5 + 4.5 * uDensity) - t * 0.7 + angle * 2.0);
   return clamp(core * (0.65 + 0.35 * fold), 0.0, 1.0);
 }
 
@@ -89,7 +92,7 @@ float branchField(vec2 p, float t, float softness) {
 
 float evalMethod(vec2 p, float t, float softness, float warp) {
   if (uMode == 0) {
-    vec2 q = p * (1.85 + 0.4 * uLayers);
+    vec2 q = p * (1.55 + 0.65 * uDensity + 0.4 * uLayers);
     vec2 w1 = vec2(fbm(q + vec2(t * 0.18, -t * 0.12)), fbm(q + vec2(5.2, 1.3) - t * 0.14)) - 0.5;
     float baseWave = fbm(q + w1 * (1.2 + 1.8 * warp) + vec2(0.0, t * 0.15));
     float silk = smoothstep(0.28 - 0.15 * softness, 0.84 + 0.1 * softness, baseWave);
@@ -111,7 +114,7 @@ float evalMethod(vec2 p, float t, float softness, float warp) {
 void main() {
   vec2 uv = gl_FragCoord.xy / uSize;
   vec2 p = (gl_FragCoord.xy - 0.5 * uSize) / uSize.y * 2.0 - uCenter;
-  float t = uTime * 0.32;
+  float t = uTime * (0.18 + 0.36 * uMotionSpeed);
 
   // Деликатное призматическое преломление матового стекла (по референсу branch).
   vec2 cellGrid = floor(uv * vec2(14.0, 9.0));
@@ -147,8 +150,9 @@ void main() {
     1.0
   );
 
-  vec3 layered = mix(bgColor, midTone, clamp(haze * 0.35 + farLayer * 0.36 + midLayer * 0.38, 0.0, 0.85));
-  layered = mix(layered, focusTone, clamp(nearLayer * (0.35 + 0.42 * uAccent) * (0.65 + 0.35 * uActivity), 0.0, 0.88));
+  float breath = 1.0 + uPulseAmp * (uPulse - 0.5) * 0.45;
+  vec3 layered = mix(bgColor, midTone, clamp((haze * 0.35 + farLayer * 0.36 + midLayer * 0.38) * breath, 0.0, 0.85));
+  layered = mix(layered, focusTone, clamp(composite * (0.35 + 0.42 * uAccent) * (0.65 + 0.35 * uActivity) * breath, 0.0, 0.88));
   layered += spectralRim * (0.35 + 0.3 * uLuminance);
 
   // Мягкое плёночное микро-зерно против бандинга градиентов.
@@ -191,6 +195,7 @@ export function createField(canvas) {
   const names = [
     'Size', 'Center', 'Time', 'Spread', 'Depth', 'Pulse', 'Activity',
     'Contrast', 'Blur', 'Refraction', 'Layers', 'Softness', 'Warp',
+    'Density', 'MotionSpeed', 'PulseAmp',
     'Temp', 'Luminance', 'Accent', 'Grain', 'Seed', 'Mode',
   ];
   const uniform = Object.fromEntries(names.map((name) => [name, gl.getUniformLocation(program, `u${name}`)]));
@@ -234,6 +239,9 @@ export function createField(canvas) {
       gl.uniform1f(uniform.Layers, targets?.layerSeparation ?? 0.58);
       gl.uniform1f(uniform.Softness, targets?.formSoftness ?? 0.68);
       gl.uniform1f(uniform.Warp, targets?.warpAmount ?? 0.52);
+      gl.uniform1f(uniform.Density, targets?.elementDensity ?? 0.5);
+      gl.uniform1f(uniform.MotionSpeed, targets?.motionSpeed ?? 0.38);
+      gl.uniform1f(uniform.PulseAmp, targets?.pulseAmplitude ?? 0.25);
       gl.uniform1f(uniform.Temp, targets?.paletteTemperature ?? 0.55);
       gl.uniform1f(uniform.Luminance, targets?.paletteLuminance ?? 0.62);
       gl.uniform1f(uniform.Accent, targets?.accentSaturation ?? 0.48);

@@ -4,12 +4,15 @@ import type { InvalidInput, Result } from '../../core/src/index.js';
 export type {
   MutableParameters,
   VariationCoupling,
+  VariationScratch,
   VariationSpec,
   VaryingParameterName,
 } from './variation.js';
 export {
   VARYING_PARAMETER_NAMES,
   boundaryMargin,
+  createVariationScratch,
+  maxTransitionVariationRate,
   maxVariationRate,
   sampleVariation,
   variationCurve,

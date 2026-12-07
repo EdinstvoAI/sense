@@ -1,5 +1,7 @@
 import { performance, PerformanceObserver } from 'node:perf_hooks';
-import { base, createSoundSampler, initialTrajectory, next, prepareTransition, probePlan, sampleSpace, soundControls } from './.generated/examples/profile-prototype/probe.js';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { base, createRichSoundSampler, createSoundSampler, initialTrajectory, next, prepareTransition, probePlan, sampleSpace, soundControls } from './.generated/examples/profile-prototype/probe.js';
 
 const segment = prepareTransition(initialTrajectory(probePlan.spatialSeed, base), 1, next, 0.7);
 const scratch = createSoundSampler();
@@ -39,4 +41,42 @@ const reusableBuffers = await measure((time) => {
   scratch(segment, time, first);
   scratch(segment, time + budgetMs / 1000, last);
 });
-console.log(JSON.stringify({ node: process.version, platform: process.platform, arch: process.arch, budgetMs, checkedSnapshots, reusableBuffers }));
+const richSampler = createRichSoundSampler('fluid', probePlan.spatialSeed);
+const richBuffers = await measure((time) => {
+  richSampler(segment, time, first);
+  richSampler(segment, time + budgetMs / 1000, last);
+});
+
+// Измеряем тот же JS-процессор, который загружает браузер; port моделирует стоимость копирования сообщения в Node.
+async function measureProcessor(moduleUrl) {
+  let Processor;
+  globalThis.sampleRate = 48000;
+  globalThis.currentFrame = 0;
+  globalThis.AudioWorkletProcessor = class {
+    port = { postMessage: (message) => { structuredClone(message); } };
+  };
+  globalThis.registerProcessor = (_name, implementation) => { Processor = implementation; };
+  await import(moduleUrl);
+  const instance = new Processor({ processorOptions: {
+    initial: initialTrajectory(probePlan.spatialSeed, base), pending: segment, epoch: 0,
+    profile: 'fluid', seed: probePlan.spatialSeed,
+  } });
+  // В браузере доступ к performance зависит от AudioWorkletGlobalScope. Замеряем process снаружи.
+  instance.clock = null;
+  const inputs = [];
+  const outputs = [[new Float32Array(128), new Float32Array(128)]];
+  let nonZero = false;
+  const timing = await measure(() => {
+    if (!instance.process(inputs, outputs)) throw new Error('Пробный DSP прекратил обработку.');
+    nonZero ||= Math.abs(outputs[0][0][64]) > 1e-4;
+    globalThis.currentFrame += 128;
+  });
+  if (!nonZero) throw new Error('Пробный DSP не выдал ненулевой сигнал.');
+  return timing;
+}
+
+const previous = process.argv[2];
+const previousDSP = previous ? await measureProcessor(pathToFileURL(resolve(previous)).href) : null;
+const currentDSP = await measureProcessor(new URL('./oscillator.js', import.meta.url).href);
+console.log(JSON.stringify({ node: process.version, platform: process.platform, arch: process.arch, budgetMs,
+  checkedSnapshots, reusableBuffers, richBuffers, previousDSP, currentDSP }));

@@ -26,7 +26,7 @@ RECORD = r'''async () => {
   const context = frame.getContext('2d');
   const output = frame.captureStream(30);
   for (const track of live.getAudioTracks()) output.addTrack(track);
-  const recorder = new MediaRecorder(output, { mimeType: 'video/webm;codecs=vp8,opus', videoBitsPerSecond: 320000 });
+  const recorder = new MediaRecorder(output, { mimeType: 'video/webm;codecs=vp8,opus', videoBitsPerSecond: 2500000 });
   const chunks = [];
   recorder.ondataavailable = ({data}) => { if (data.size) chunks.push(data); };
   const draw = () => {

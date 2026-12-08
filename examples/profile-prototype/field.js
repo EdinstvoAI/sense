@@ -66,213 +66,216 @@ float fbm(vec2 p) {
   return value;
 }
 
-// Деликатная россыпь мелких органических частиц-пыльцы (по 3-му референсу).
-float stippleDots(vec2 p, float scale) {
-  vec2 g = p * scale;
-  vec2 id = floor(g);
-  vec2 f = fract(g);
-  vec2 rnd = hash2(id);
-  float d = length(f - (0.2 + 0.6 * rnd));
-  float present = step(0.58, hash(id + 113.0));
-  return present * (1.0 - smoothstep(0.06, 0.16, d));
+// Чистое акварельное наложение поверх белого: сохраняет яркость и чистоту цвета без серой грязи.
+vec3 glaze(vec3 baseCol, vec3 tint, float alpha) {
+  float a = clamp(alpha, 0.0, 1.0);
+  vec3 mult = baseCol * mix(vec3(1.0), tint, 0.65);
+  return mix(baseCol, mix(tint, mult, 0.35), a);
 }
 
-// Метод 0: Глубокие туманные шёлковые волны с оптическим фокусом и бирюзово-индиговым свечением.
-vec3 renderFluidSilk(vec2 p, vec2 uv, float t, vec3 bg, vec3 primary, vec3 deepTone, vec3 warmAccent) {
+// Метод 0: Шум и деформация — глубокий цикл дыхания (плавное нарастание, уплотнение и мягкое отпускание).
+vec3 renderBreathingSilk(vec2 p, vec2 uv, float t, vec3 bg, vec3 colA, vec3 colB, vec3 colC) {
   vec3 col = bg;
-  float breath = 1.0 + uPulseAmp * (uPulse - 0.5) * 0.35;
-  int count = 5;
+  // Медленная волна вдоха (нарастание и уплотнение) и выдоха (отпускание).
+  float swell = 0.25 + 0.75 * (0.5 + 0.5 * sin(t * 0.62 + 0.35));
+  float swellSmooth = swell * swell * (3.0 - 2.0 * swell);
+  float densityWave = mix(0.48, 1.15, swellSmooth) * (0.85 + 0.35 * uActivity);
+  float pulseLift = 1.0 + uPulseAmp * (uPulse - 0.5) * 0.28;
+
+  for (int i = 0; i < 6; ++i) {
+    float fi = float(i) / 5.0;
+    float scale = mix(1.15, 0.55, swellSmooth) * (0.80 + 0.42 * fi);
+    vec2 q = p * scale;
+    float ang = t * (0.15 + 0.06 * fi) + fi * 1.4;
+    vec2 warp = vec2(
+      fbm(q * (1.2 + 0.6 * uDensity) + vec2(cos(ang), sin(ang)) * 0.8 + fi * 2.1),
+      fbm(q * (1.2 + 0.6 * uDensity) - vec2(sin(ang), cos(ang)) * 0.8 + fi * 4.3)
+    ) - 0.5;
+    float field = fbm((q + warp * (0.95 + 1.45 * uWarp) * densityWave) * (1.25 + 0.35 * fi) + vec2(0.0, t * 0.14));
+    float threshold = mix(0.56, 0.20, swellSmooth);
+    float band = smoothstep(threshold - 0.16 - 0.12 * uSoftness, threshold + 0.24 + 0.10 * uBlur, field);
+    float radial = exp(-dot(p * (0.52 - 0.18 * swellSmooth), p * (0.52 - 0.18 * swellSmooth)));
+    float alpha = band * radial * (0.28 + 0.42 * swellSmooth) * (0.82 + 0.35 * uContrast) * pulseLift;
+    vec3 layerTint = mix(colA, mix(colB, colC, fi), clamp(fi * 0.85 + swellSmooth * 0.25, 0.0, 1.0));
+    col = glaze(col, layerTint, alpha);
+  }
+  // Мягкое жемчужное свечение в центре при пике вдоха.
+  float halo = exp(-dot(p * 1.15, p * 1.15)) * swellSmooth * (0.16 + 0.18 * uDepth);
+  col = mix(col, mix(vec3(1.0), colC, 0.25), halo);
+  return col;
+}
+
+// Метод 1: Поле расстояний — 3D-параллакс с отъездом камеры (dolly-out) среди мягких цветных блобов (по новому референсу).
+vec3 renderParallaxBlobs(vec2 p, vec2 uv, float t, vec3 bg, vec3 colA, vec3 colB, vec3 colC) {
+  // Светлый воздушный коридор с лёгким свечением в глубине.
+  vec3 col = mix(bg, mix(bg, colA, 0.08), clamp(length(p * 0.6), 0.0, 1.0));
+  float speed = 0.22 + 0.24 * uMotionSpeed;
+  float breath = 1.0 + uPulseAmp * (uPulse - 0.5) * 0.22;
+
+  // 8 слоёв глубины, непрерывно уходящих вдаль (мы отъезжаем назад).
+  for (int i = 7; i >= 0; --i) {
+    float fi = float(i);
+    // z циклически растёт от ближнего плана (0.35) к дальнему (4.35) — эффект отъезда!
+    float cycle = fract(fi / 8.0 + t * speed * 0.28);
+    float z = 0.38 + cycle * 3.85;
+    float fadeIn = smoothstep(0.0, 0.14, cycle);
+    float fadeOut = 1.0 - smoothstep(0.76, 1.0, cycle);
+    float layerVis = fadeIn * fadeOut;
+
+    float layerId = floor(fi / 8.0 + t * speed * 0.28) * 8.0 + fi;
+    vec2 rnd = hash2(vec2(layerId, 13.0));
+    // Блобы располагаются по бокам и вокруг центрального светлого коридора (как на референсе).
+    float side = (mod(fi, 2.0) < 0.5 ? -1.0 : 1.0);
+    vec2 anchor = vec2(
+      side * (0.58 + 0.55 * rnd.x),
+      (rnd.y - 0.5) * 1.15
+    );
+    vec2 proj = (p - anchor / z) * z;
+    // Органическая мягкая форма блоба (деформированный SDF).
+    float ang = atan(proj.y, proj.x);
+    float wobble = 0.12 * sin(ang * 2.0 + t * 0.6 + fi) + 0.07 * cos(ang * 3.0 - t * 0.4 + fi * 2.0);
+    float radius = (0.48 + 0.34 * uSpread) * breath * (0.85 + 0.3 * hash(vec2(layerId, 29.0)));
+    float dist = length(proj * vec2(0.88, 1.06)) - (radius + wobble * (0.5 + 0.7 * uWarp));
+
+    // Оптическая мягкость: ближние и самые дальние чуть мягче, средний план в фокусе.
+    float dof = 0.035 + 0.14 * abs(cycle - 0.42) + 0.06 * uBlur + 0.04 * uSoftness;
+    float body = 1.0 - smoothstep(-dof, dof, dist);
+
+    // Объёмный градиент внутри блоба (светлый край, сочная середина).
+    float shade = clamp(0.55 - 0.38 * proj.x - 0.32 * proj.y, 0.0, 1.0);
+    vec3 blobBase = mod(fi, 3.0) < 1.0 ? colA : (mod(fi, 3.0) < 2.0 ? colB : colC);
+    vec3 blobLight = mix(blobBase, vec3(1.0, 0.99, 1.0), 0.38 * shade);
+    vec3 blobDeep = mix(blobBase, colC * 0.85, 0.25 * (1.0 - shade));
+    vec3 blobCol = mix(blobDeep, blobLight, shade);
+
+    // Нежная акварельная россыпь по краю (как зелёные брызги на референсе).
+    float edgeBand = exp(-abs(dist) * 14.0) * (0.3 + 0.5 * uDensity);
+    float mistDots = step(0.76, noise2(proj * 18.0 + fi * 5.0)) * edgeBand;
+    blobCol = mix(blobCol, colB, mistDots * 0.45);
+
+    float alpha = body * layerVis * (0.58 + 0.28 * uContrast) * (0.72 + 0.28 * uDepth);
+    col = glaze(col, blobCol, alpha);
+  }
+  return col;
+}
+
+// Вспомогательная функция: один симметричный цветок из N полноценных лепестков.
+float flowerShape(vec2 p, float petals, float radius, float rot, float softness) {
+  float r = length(p);
+  float a = atan(p.y, p.x) + rot;
+  float lobe = pow(0.5 + 0.5 * cos(a * petals), 1.35);
+  float edge = radius * (0.36 + 0.64 * lobe);
+  float body = 1.0 - smoothstep(edge - 0.04 - 0.05 * softness, edge + 0.03 + 0.05 * softness, r);
+  float vein = exp(-abs(sin(a * petals * 0.5)) * 22.0) * smoothstep(edge, 0.02, r);
+  return clamp(body * (0.78 + 0.22 * vein), 0.0, 1.0);
+}
+
+// Метод 2: Процедурное ветвление — распускающаяся цветочная мандала/мантра с цветами внутри лепестков.
+vec3 renderMantraLotus(vec2 p, vec2 uv, float t, vec3 bg, vec3 colA, vec3 colB, vec3 colC) {
+  vec3 col = mix(bg, mix(bg, colA, 0.08), smoothstep(0.0, 1.3, length(p)));
+  float bloom = 0.88 + 0.24 * sin(t * 0.55) * (0.5 + 0.5 * uPulseAmp);
+  float nPetals = 6.0 + floor(uDensity * 2.5) * 2.0;
+  float rScale = (0.65 + 0.85 * uSpread) * bloom;
+
+  // Внешний ярус крупных полупрозрачных лепестков (на весь кадр).
+  float outer = flowerShape(p, nPetals, 1.15 * rScale, t * 0.14, uSoftness * 0.6 + 0.15 * uBlur);
+  col = glaze(col, mix(colA, colB, 0.30), outer * (0.58 + 0.22 * uContrast));
+
+  // Средний ярус лепестков, вращающийся в противофазе.
+  float mid = flowerShape(p, nPetals, 0.82 * rScale, -t * 0.20 + 3.14159 / nPetals, uSoftness * 0.45);
+  col = glaze(col, mix(colB, colC, 0.35), mid * (0.66 + 0.22 * uAccent));
+
+  // Рекурсивное ветвление: малые цветки, распускающиеся ВНУТРИ каждого основного лепестка!
+  float angle = atan(p.y, p.x) + t * 0.14;
+  float sector = 6.2831853 / nPetals;
+  float localA = mod(angle + 0.5 * sector, sector) - 0.5 * sector;
+  float r = length(p);
+  vec2 inPetal = vec2(r * cos(localA), r * sin(localA));
+
+  vec2 subCenter1 = vec2(0.56 * rScale, 0.0);
+  float subFlower1 = flowerShape(inPetal - subCenter1, 6.0, 0.30 * rScale, -t * 0.45, uSoftness * 0.35);
+  col = glaze(col, mix(colA, colC, 0.55), subFlower1 * (0.74 + 0.22 * uAccent));
+
+  // Второй уровень ветвления — крошечные цветки ближе к краям лепестков.
+  vec2 subCenter2 = vec2(0.86 * rScale, 0.0);
+  float subFlower2 = flowerShape(inPetal - subCenter2, 5.0, 0.16 * rScale, t * 0.65, uSoftness * 0.3);
+  col = glaze(col, colC, subFlower2 * (0.78 + 0.20 * uContrast));
+
+  // Внутренняя сияющая розетка-сердцевина.
+  float core = flowerShape(p, nPetals * 2.0, 0.36 * rScale, t * 0.30, uSoftness * 0.3);
+  col = glaze(col, mix(colC, colA, 0.45), core * 0.72);
+  float centerGlow = exp(-r * r * (10.0 - 3.0 * uDepth)) * (0.55 + 0.25 * uPulse);
+  col = mix(col, vec3(1.0, 0.99, 0.98), clamp(centerGlow, 0.0, 0.85));
+
+  // Тонкие световые ореолы на контурах (оптическая глубина).
+  float ring = exp(-abs(r - 0.56 * rScale) * 28.0) * (0.20 + 0.24 * uRefraction);
+  col = mix(col, mix(vec3(1.0), colB, 0.4), ring);
+  return col;
+}
+
+// Метод 3: Оптическое затенение — кристально чистые световые вуали со спектральной кромкой на белом фоне.
+vec3 renderCleanOpticalVeils(vec2 p, vec2 uv, float t, vec3 bg, vec3 colA, vec3 colB, vec3 colC) {
+  // Кристально чистый светлый фон (или мягкий перламутр), без серой грязи.
+  vec3 col = mix(vec3(0.99, 0.99, 0.995), bg, 0.35);
+  float breath = 1.0 + uPulseAmp * (uPulse - 0.5) * 0.26;
+
   for (int i = 0; i < 5; ++i) {
-    float fi = float(i) / float(count - 1);
-    float z = 0.35 + 0.65 * fi;
-    float yBase = mix(-0.62, 0.52, fi) + 0.08 * sin(t * 0.35 + fi * 2.7);
-    float freq = 1.35 + 0.85 * uDensity + fi * 0.55;
-    float wave = 0.22 * uSpread * sin(p.x * freq + t * (0.28 + 0.18 * fi) + fi * 2.1);
-    wave += 0.16 * uWarp * (fbm(vec2(p.x * (1.4 + fi * 0.4) + t * 0.12, fi * 3.1 - t * 0.09)) - 0.5);
-    float dy = p.y - (yBase + wave);
-    // Оптическая глубина резкости: центральные слои чётче, дальние мягче растворены в тумане.
-    float focusDist = abs(fi - 0.52);
-    float edgeBlur = mix(0.035, 0.24, clamp(focusDist * (1.2 + uBlur) + uSoftness * 0.22, 0.0, 1.0));
-    float crest = smoothstep(edgeBlur, -edgeBlur * 0.35, dy);
-    float bodyFade = exp(-max(0.0, -dy) * (2.6 - 0.9 * uDepth));
-    float rimGlow = exp(-abs(dy) / (0.04 + 0.08 * edgeBlur)) * (0.35 + 0.35 * uContrast);
-    float layerAlpha = crest * bodyFade * (0.28 + 0.38 * z) * breath;
-    vec3 layerCol = mix(primary, deepTone, clamp(fi * 0.72 + (1.0 - bodyFade) * 0.4, 0.0, 1.0));
-    layerCol = mix(layerCol, warmAccent, rimGlow * 0.35);
-    col = mix(col, layerCol, clamp(layerAlpha, 0.0, 0.88));
+    float fi = float(i) / 4.0;
+    float xOff = (fi - 0.5) * 0.54 * uSpread;
+    float curve = 0.16 * sin(p.y * (2.1 + fi * 0.7) + t * (0.38 + 0.09 * fi) + fi * 1.9) * (0.55 + 0.65 * uWarp);
+    float width = (0.30 - 0.03 * fi) * uSpread * breath;
+    float taper = smoothstep(0.86, -0.60, p.y);
+    float dist = abs(p.x - xOff - curve) - width * (0.32 + 0.68 * taper);
+    float blur = 0.022 + 0.095 * (abs(fi - 0.48) + uBlur * 0.35);
+    float vertMask = smoothstep(-0.92, -0.35, p.y) * (1.0 - smoothstep(0.45, 0.90, p.y));
+    float veil = (1.0 - smoothstep(-blur, blur, dist)) * vertMask;
+
+    // Чистая призматическая спектральная кромка на белом (радужный акварельный край).
+    float shift = 0.008 + 0.015 * uRefraction;
+    float rimR = exp(-abs(dist - shift) / (0.016 + 0.014 * uSoftness)) * vertMask;
+    float rimG = exp(-abs(dist) / (0.018 + 0.014 * uSoftness)) * vertMask;
+    float rimB = exp(-abs(dist + shift) / (0.016 + 0.014 * uSoftness)) * vertMask;
+
+    vec3 veilTint = mix(colA, mix(colB, colC, fi), 0.35 + 0.55 * fi);
+    col = glaze(col, veilTint, veil * (0.32 + 0.22 * uContrast) * (0.78 + 0.22 * uLayers));
+
+    // Чистые спектральные рефлексы по кромкам без потемнения фона.
+    col = glaze(col, vec3(0.98, 0.48, 0.66), rimR * (0.28 + 0.32 * uAccent));
+    col = glaze(col, vec3(0.32, 0.84, 0.88), rimB * (0.28 + 0.32 * uAccent));
+    col = mix(col, vec3(1.0), rimG * 0.18);
   }
-  // Верхнее и нижнее молочное свечение тумана (как на референсе с гайванью).
-  float mist = smoothstep(0.18, 0.96, abs(uv.y - 0.52) * 1.45) * (0.38 + 0.34 * uBlur);
-  col = mix(col, bg * 1.04, clamp(mist, 0.0, 0.78));
-  return col;
-}
-
-// Метод 1: Матовый полупрозрачный архитектурный объём со слоистыми волнистыми пластинами внутри (Референс 2).
-vec3 renderFrostedStack(vec2 p, vec2 uv, float t, vec3 bg, vec3 primary, vec3 deepTone, vec3 warmAccent) {
-  vec3 col = mix(bg * 1.03, bg * 0.95, uv.y);
-  // Геометрия полупрозрачного стеклянного блока (левая и правая грани с мягкой перспективой).
-  float splitX = -0.18 + 0.06 * sin(t * 0.25);
-  float roofY = 0.56 - abs(p.x - splitX) * 0.14;
-  float leftWall = -0.96;
-  float rightWall = 0.98;
-  float inX = smoothstep(leftWall - 0.03, leftWall + 0.03, p.x) * (1.0 - smoothstep(rightWall - 0.03, rightWall + 0.03, p.x));
-  float inY = smoothstep(-0.78, -0.42, p.y) * (1.0 - smoothstep(roofY - 0.018, roofY + 0.018, p.y));
-  float glassMask = inX * inY;
-
-  // Внутренние полупрозрачные волнистые пластины (8 слоёв).
-  float sideFactor = smoothstep(splitX - 0.02, splitX + 0.02, p.x);
-  vec2 innerP = vec2((p.x - splitX) * mix(1.55, 1.0, sideFactor), p.y);
-  float stackMask = smoothstep(-0.82, -0.68, p.x) * (1.0 - smoothstep(0.68, 0.82, p.x));
-  stackMask *= smoothstep(-0.72, -0.45, p.y) * (1.0 - smoothstep(0.36, 0.48, p.y));
-
-  float plates = 0.0;
-  float edges = 0.0;
-  int layers = 8;
-  for (int i = 0; i < 8; ++i) {
-    float fi = float(i) / float(layers - 1);
-    float ySlot = mix(-0.56, 0.28, fi);
-    float phase = t * 0.45 + fi * 0.65;
-    float arch = 0.075 * sin(innerP.x * (2.6 + 1.4 * uDensity) + phase)
-               - 0.06 * cos(innerP.x * 1.6 - phase * 0.7) * (0.6 + 0.6 * uWarp);
-    float dy = innerP.y - (ySlot + arch);
-    // Чёткая верхняя грань каждой пластины + мягкое растворение вниз.
-    float sharp = 0.008 + 0.014 * uSoftness;
-    float plateBody = smoothstep(sharp, -sharp * 0.5, dy) * exp(-max(0.0, -dy) * (9.5 + 3.0 * uLayers));
-    float plateEdge = exp(-abs(dy) / (0.007 + 0.008 * uBlur));
-    plates += plateBody * (0.28 + 0.22 * (1.0 - fi));
-    edges += plateEdge * (0.30 + 0.25 * uContrast);
-  }
-
-  vec3 glassBase = mix(bg * 0.89, mix(bg, primary, 0.22), 0.55 + 0.25 * (1.0 - sideFactor));
-  vec3 plateTint = mix(primary, deepTone, 0.35 + 0.35 * (1.0 - sideFactor));
-  vec3 blockCol = mix(glassBase, plateTint, clamp(plates * stackMask * 0.85, 0.0, 0.85));
-  blockCol = mix(blockCol, mix(deepTone, warmAccent, 0.25), clamp(edges * stackMask * 0.52, 0.0, 0.72));
-
-  // Вертикальная грань преломления куба и мягкий свет по верхней кромке.
-  float ridge = exp(-abs(p.x - splitX) * 28.0) * (0.18 + 0.22 * uRefraction);
-  float topSheen = exp(-abs(p.y - roofY) * 22.0) * 0.16;
-  blockCol += vec3(0.95, 0.97, 0.99) * (ridge + topSheen);
-
-  // Рассеянный нижний туман, скрывающий основание куба (как на Референсе 2).
-  float floorMist = smoothstep(-0.22, -0.78, p.y) * (0.68 + 0.25 * uBlur);
-  col = mix(col, blockCol, glassMask * (0.86 + 0.10 * uActivity));
-  col = mix(col, bg * 1.02, clamp(floorMist, 0.0, 0.92));
-  return col;
-}
-
-// Метод 2: Органический силуэт + пудровое облако лепестков + деликатные частицы-пыльца (Референс 3 + branch).
-vec3 renderBotanicalCloud(vec2 p, vec2 uv, float t, vec3 bg, vec3 primary, vec3 deepTone, vec3 warmAccent) {
-  vec3 paperBg = mix(vec3(0.95, 0.94, 0.96), vec3(0.98, 0.93, 0.94), 0.45 + 0.45 * uTemp);
-  vec3 col = mix(bg, paperBg, smoothstep(0.18, 0.78, uLuminance) * 0.85);
-  col = mix(col, mix(col, vec3(0.98, 0.86, 0.91), 0.35), smoothstep(0.0, 1.0, uv.y) * 0.65);
-
-  float sway = 0.08 * sin(t * 0.42) * (0.5 + 0.7 * uWarp);
-  // Плавная изогнутая кривая стебля (без жёсткой вилки — как на 3-м референсе).
-  float stemY = clamp((p.y + 0.95) / 0.98, 0.0, 1.0);
-  float curveX = -0.06 + 0.24 * sin(stemY * 2.15 - 0.35) + sway * stemY * stemY;
-  float inStemY = smoothstep(-0.98, -0.88, p.y) * (1.0 - smoothstep(-0.02, 0.14, p.y));
-  float stemDist = abs(p.x - curveX);
-  float taper = mix(0.013, 0.006, stemY) + 0.004 * uSoftness;
-  float stemMask = (1.0 - smoothstep(taper, taper + 0.012 + 0.010 * uBlur, stemDist)) * inStemY;
-
-  // Воздушный многослойный бутон-облако, раскрывающийся из вершины стебля.
-  float breath = 1.0 + uPulseAmp * (uPulse - 0.5) * 0.28;
-  vec2 tip = vec2(-0.06 + 0.24 * sin(1.8) + sway, 0.04);
-  vec2 c1 = tip + vec2(-0.18, 0.28);
-  vec2 c2 = tip + vec2(0.14, 0.34);
-  vec2 c3 = tip + vec2(-0.02, 0.46);
-  float nCloud = (fbm(p * (2.4 + uDensity) + vec2(t * 0.10, -t * 0.07)) - 0.5) * 0.20 * (0.5 + uWarp);
-  float lobe1 = 1.0 - smoothstep(0.05, 0.56 * uSpread * breath + 0.18 * uBlur, length((p - c1) * vec2(0.82, 1.0)) + nCloud);
-  float lobe2 = 1.0 - smoothstep(0.05, 0.52 * uSpread * breath + 0.18 * uBlur, length((p - c2) * vec2(0.88, 0.95)) - nCloud * 0.75);
-  float lobe3 = 1.0 - smoothstep(0.04, 0.48 * uSpread * breath + 0.16 * uBlur, length((p - c3) * vec2(0.95, 0.85)) + nCloud * 0.5);
-  float cloud = clamp(lobe1 * 0.72 + lobe2 * 0.68 + lobe3 * 0.62, 0.0, 1.0);
-
-  // Нежная пудрово-розовая / акварельная палитра бутона.
-  vec3 blush = mix(vec3(0.74, 0.84, 0.95), vec3(0.98, 0.64, 0.79), 0.35 + 0.65 * uTemp);
-  vec3 blushCore = mix(primary, vec3(0.94, 0.44, 0.66), 0.35 + 0.65 * uTemp);
-  col = mix(col, blush, cloud * (0.55 + 0.25 * uContrast));
-  col = mix(col, blushCore, pow(cloud, 2.0) * (0.36 + 0.28 * uAccent));
-
-  // Стебель сизо-голубого оттенка, мягко вплавляющийся в основание бутона.
-  vec3 stemCol = mix(deepTone, vec3(0.36, 0.52, 0.62), 0.55);
-  col = mix(col, stemCol, stemMask * 0.82);
-
-  // Контрастная деликатная пыльца/крапинки (по 3-му референсу).
-  float dots = stippleDots(p + vec2(0.0, -t * 0.012), 28.0 + 16.0 * uDensity);
-  float dotMask = clamp(cloud * 1.25 + stemMask * 0.75 + 0.14, 0.0, 1.0);
-  vec3 dotCol = mix(deepTone, vec3(0.84, 0.20, 0.48), 0.35 + 0.65 * uTemp);
-  col = mix(col, dotCol, dots * dotMask * (0.48 + 0.35 * uAccent));
-
-  // Деликатные призмы матового стекла (по референсу branch).
-  vec2 tile = floor(uv * vec2(12.0, 8.0));
-  float tileOn = step(0.88 - 0.10 * uRefraction, hash(tile + 41.0)) * step(0.22, cloud + stemMask);
-  col = mix(col, mix(col * 0.94, blushCore, 0.20), tileOn * 0.35 * uRefraction);
-  return col;
-}
-
-// Метод 3: Многослойные полупрозрачные вуали и оптическое затенение со спектральной кромкой (Референс 1 + GMA 37).
-vec3 renderOpticalVeils(vec2 p, vec2 uv, float t, vec3 bg, vec3 primary, vec3 deepTone, vec3 warmAccent) {
-  vec3 darkBase = mix(vec3(0.09, 0.13, 0.21), bg, smoothstep(0.18, 0.85, uLuminance) * 0.65);
-  vec3 col = mix(darkBase * 1.12, darkBase * 0.82, length(p * 0.65));
-
-  float breath = 1.0 + uPulseAmp * (uPulse - 0.5) * 0.30;
-  for (int i = 0; i < 4; ++i) {
-    float fi = float(i) / 3.0;
-    float xOff = (fi - 0.5) * 0.48 * uSpread;
-    float curve = 0.14 * sin(p.y * (2.2 + fi * 0.8) + t * (0.35 + 0.1 * fi) + fi * 1.8) * (0.6 + 0.6 * uWarp);
-    float width = (0.34 - 0.05 * fi) * uSpread * breath;
-    float taper = smoothstep(0.82, -0.55, p.y);
-    float dist = abs(p.x - xOff - curve) - width * (0.35 + 0.65 * taper);
-    float blur = 0.03 + 0.14 * (abs(fi - 0.45) + uBlur * 0.45);
-    float veil = (1.0 - smoothstep(-blur, blur, dist)) * smoothstep(-0.92, -0.35, p.y) * (1.0 - smoothstep(0.45, 0.88, p.y));
-    float rim = exp(-abs(dist) / (0.018 + 0.025 * uSoftness)) * smoothstep(-0.8, 0.6, p.y);
-
-    // Тонкая хроматическая дисперсия на светлых кромках (GMA 37).
-    float shift = 0.010 + 0.016 * uRefraction;
-    float rimR = exp(-abs(dist - shift) / 0.024);
-    float rimB = exp(-abs(dist + shift) / 0.024);
-    vec3 spectral = vec3(rimR * 0.55, rim * 0.18, rimB * 0.65) * (0.35 + 0.45 * uAccent) * (1.0 - smoothstep(0.55, 0.9, abs(p.y)));
-
-    vec3 veilTint = mix(deepTone, primary, 0.35 + 0.45 * fi);
-    veilTint = mix(veilTint, warmAccent, rim * 0.25);
-    col = mix(col, veilTint, clamp(veil * (0.34 + 0.22 * uContrast), 0.0, 0.82));
-    col += spectral * 0.42;
-  }
-
-  // Мягкое оптическое виньетирование тумана.
-  float haze = exp(-dot(p * 0.72, p * 0.72)) * (0.16 + 0.24 * uDepth);
-  col = mix(col, mix(primary, vec3(0.85, 0.93, 0.96), 0.5), haze * 0.30);
   return col;
 }
 
 void main() {
   vec2 uv = gl_FragCoord.xy / uSize;
   vec2 p = (gl_FragCoord.xy - 0.5 * uSize) / uSize.y * 2.0 - uCenter;
-  float t = uTime * (0.20 + 0.34 * uMotionSpeed);
+  float t = uTime * (0.26 + 0.42 * uMotionSpeed);
 
-  // Общая палитра: жемчужно-молочный свет, чистая бирюза/кобальт и пудрово-розовый/оливковый тёплый акцент.
-  vec3 lightPaper = mix(vec3(0.91, 0.94, 0.95), vec3(0.96, 0.94, 0.92), uTemp);
-  vec3 deepVelvet = mix(vec3(0.08, 0.13, 0.22), vec3(0.15, 0.12, 0.16), uTemp);
-  vec3 bg = mix(deepVelvet, lightPaper, smoothstep(0.12, 0.82, uLuminance));
+  // Чистый белый / жемчужный светлый фон везде (управляется uLuminance и uTemp).
+  vec3 pureWhite = mix(vec3(0.975, 0.985, 0.995), vec3(0.995, 0.982, 0.986), uTemp);
+  vec3 softMist = mix(vec3(0.91, 0.94, 0.98), vec3(0.96, 0.93, 0.95), uTemp);
+  vec3 bg = mix(softMist, pureWhite, smoothstep(0.05, 0.65, uLuminance));
 
-  vec3 primary = mix(vec3(0.14, 0.56, 0.64), vec3(0.42, 0.62, 0.56), uTemp * 0.7);
-  vec3 deepTone = mix(vec3(0.07, 0.22, 0.44), vec3(0.16, 0.34, 0.42), uTemp * 0.6);
-  vec3 warmAccent = mix(vec3(0.45, 0.74, 0.82), vec3(0.94, 0.68, 0.78), uTemp);
+  // Чистые свежие пастельные тона (как на референсе: пудрово-розовый, весенняя мята/бирюза, небесный кобальт).
+  vec3 colA = mix(vec3(0.42, 0.72, 0.96), vec3(0.98, 0.66, 0.79), 0.25 + 0.75 * uTemp);
+  vec3 colB = mix(vec3(0.36, 0.86, 0.78), vec3(0.68, 0.91, 0.64), 0.20 + 0.75 * uTemp);
+  vec3 colC = mix(vec3(0.24, 0.48, 0.88), vec3(0.92, 0.48, 0.68), 0.20 + 0.70 * uTemp);
 
   vec3 outCol;
   if (uMode == 0) {
-    outCol = renderFluidSilk(p, uv, t, bg, primary, deepTone, warmAccent);
+    outCol = renderBreathingSilk(p, uv, t, bg, colA, colB, colC);
   } else if (uMode == 1) {
-    outCol = renderFrostedStack(p, uv, t, bg, primary, deepTone, warmAccent);
+    outCol = renderParallaxBlobs(p, uv, t, bg, colA, colB, colC);
   } else if (uMode == 2) {
-    outCol = renderBotanicalCloud(p, uv, t, bg, primary, deepTone, warmAccent);
+    outCol = renderMantraLotus(p, uv, t, bg, colA, colB, colC);
   } else {
-    outCol = renderOpticalVeils(p, uv, t, bg, primary, deepTone, warmAccent);
+    outCol = renderCleanOpticalVeils(p, uv, t, bg, colA, colB, colC);
   }
 
-  // Деликатное плёночное микро-зерно против бандинга градиентов.
-  float grain = (hash(gl_FragCoord.xy + fract(uTime) * 60.0) - 0.5) * uGrain * (0.75 + 0.25 * uActivity);
-  color = vec4(clamp(outCol + grain, 0.0, 1.0), 1.0);
+  // Ультра-тонкий дизеринг против бандинга (в 4 раза мягче, без грязи).
+  float dither = (hash(gl_FragCoord.xy + fract(uTime) * 60.0) - 0.5) * uGrain * 0.22 * (0.7 + 0.3 * uActivity);
+  color = vec4(clamp(outCol + dither, 0.0, 1.0), 1.0);
 }`;
 
 function compile(gl, type, source) {

@@ -105,6 +105,110 @@ def exercise_session(page):
     return after
 
 
+def check_matrix_session(context, url):
+    page = context.new_page()
+    page.add_init_script('''(() => {
+      const prototype = WebGL2RenderingContext.prototype;
+      const locate = prototype.getUniformLocation;
+      const write = prototype.uniform1f;
+      const names = new WeakMap();
+      window.matrixUniforms = {};
+      prototype.getUniformLocation = function (program, name) {
+        const location = locate.call(this, program, name);
+        if (location) names.set(location, name);
+        return location;
+      };
+      prototype.uniform1f = function (location, value) {
+        const name = names.get(location);
+        if (name) window.matrixUniforms[name] = value;
+        return write.call(this, location, value);
+      };
+    })();''')
+    try:
+        load(page, url)
+        observations = []
+        profiles = page.locator('#profile option').evaluate_all('(options) => options.map((option) => option.value)')
+        assert len(profiles) == 7, profiles
+        for index, profile in enumerate(profiles):
+            page.select_option('#profile', profile)
+            start(page)
+            assert page.locator('#profile').is_disabled(), 'Профиль доступен для смены посреди сессии'
+            page.locator('#profile').evaluate('''(select, other) => {
+              select.value = other;
+              select.dispatchEvent(new Event('change', { bubbles: true }));
+            }''', profiles[(index + 1) % len(profiles)])
+            audio_after(page, 0.35)
+            observed = page.evaluate('''async () => {
+              const { base } = await import('./.generated/examples/profile-prototype/probe.js');
+              const { evaluateProfileMatrix } = await import('./.generated/packages/profiles/src/index.js');
+              const { profile, seed, lastGraphics, lastAudio } = window.profileProbe.report();
+              const graphics = evaluateProfileMatrix(profile, base, seed, lastGraphics.time).graphics;
+              const audio = evaluateProfileMatrix(profile, base, seed, lastAudio.time).audio;
+              const graphicsBindings = {
+                uContrast: 'fieldContrast', uBlur: 'blurDepth', uRefraction: 'refraction',
+                uLayers: 'layerSeparation', uSoftness: 'formSoftness', uWarp: 'warpAmount',
+                uDensity: 'elementDensity', uMotionSpeed: 'motionSpeed', uPulseAmp: 'pulseAmplitude',
+                uTemp: 'paletteTemperature', uLuminance: 'paletteLuminance',
+                uAccent: 'accentSaturation', uGrain: 'grainAmount',
+              };
+              const audioBindings = { ...Object.fromEntries(Object.keys(audio).map((key) => [key, key])),
+                baseFrequencyHz: 'frequency', masterGain: 'gain' };
+              return { profile, audioProfile: lastAudio.profile, seed, audioSeed: lastAudio.seed,
+                graphicsTime: lastGraphics.time, audioTime: lastAudio.time,
+                missingUniforms: Object.keys(graphicsBindings).filter((uniform) => !Object.hasOwn(window.matrixUniforms, uniform)),
+                graphicsError: Math.max(...Object.entries(graphicsBindings).map(([uniform, key]) =>
+                  Math.abs(window.matrixUniforms[uniform] - graphics[key]))),
+                audioError: Math.max(...Object.entries(audioBindings).map(([target, key]) =>
+                  Math.abs(lastAudio.controls[key] - audio[target]))),
+              };
+            }''')
+            assert observed['profile'] == observed['audioProfile'] == profile, observed
+            assert observed['seed'] == observed['audioSeed'], observed
+            assert observed['graphicsError'] is not None and observed['graphicsError'] < 1e-8, observed
+            assert observed['audioError'] is not None and observed['audioError'] < 1e-8, observed
+            validate_trajectory(report(page))
+            stop(page)
+            assert page.locator('#profile').is_enabled(), 'Профиль нельзя выбрать перед повторным запуском'
+            observations.append(observed)
+        return observations
+    finally:
+        page.close()
+
+
+def check_matrix_telemetry_faults(context, url):
+    failures = {
+        'seed': 'seed-mismatch', 'profile': 'profile-mismatch', 'time': 'invalid-sample-time',
+        'control': 'control-mismatch',
+    }
+    for fault, expected in failures.items():
+        page = context.new_page()
+        try:
+            page.add_init_script(f'''(() => {{
+              const NativeNode = window.AudioWorkletNode;
+              window.AudioWorkletNode = class extends NativeNode {{
+                constructor(context, name, options) {{
+                  const fault = {json.dumps(fault)};
+                  if (fault === 'seed') options.processorOptions.seed += 1;
+                  if (fault === 'profile') options.processorOptions.profile = 'geometric';
+                  super(context, name, options);
+                  this.port.addEventListener('message', ({{ data }}) => {{
+                    if (data.type !== 'sample') return;
+                    if (fault === 'time') data.time = -1;
+                    if (fault === 'control') data.controls.frequency += 7;
+                  }});
+                }}
+              }};
+            }})();''')
+            load(page, url)
+            start(page)
+            page.wait_for_function('window.profileProbe.report()?.audioChecks > 2', polling=50)
+            assert report(page)['issue'] == expected, report(page)
+            stop(page)
+        finally:
+            page.close()
+    return list(failures.values())
+
+
 def offline_audio(page, timeout=8000):
     render = '''async (timeoutMs) => {
       let timeout;
@@ -354,6 +458,12 @@ def smoke(browser, engine, url, only_desktop):
             first = exercise_session(page)
             stage = 'повторный запуск и обновление'
             repeated = exercise_session(page)
+            matrix = telemetry_faults = None
+            if viewport == 'desktop':
+                stage = 'профили и фактические цели графики и DSP'
+                matrix = check_matrix_session(context, url)
+                stage = 'несовпадение профиля, seed, времени и целей DSP'
+                telemetry_faults = check_matrix_telemetry_faults(context, url)
             stage = 'отказ WebGL и чистый запуск после перезагрузки'
             start(page)
             lost = page.evaluate('window.profileProbe.loseContext()')
@@ -378,7 +488,8 @@ def smoke(browser, engine, url, only_desktop):
                  contextLossDuringStart=loss_during_start,
                  programAndWorkletFaults='passed' if viewport == 'desktop' else None,
                  heapBefore=before, heapAfter=after, resources=finished_resources,
-                 first=first, repeated=repeated, backendUnavailableHandled=True)
+                 first=first, repeated=repeated, matrix=matrix, telemetryFaults=telemetry_faults,
+                 backendUnavailableHandled=True)
             live += 1
         except (BrowserError, AssertionError) as error:
             diagnostics = {'pageErrors': errors}

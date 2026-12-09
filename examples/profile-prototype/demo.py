@@ -26,7 +26,7 @@ RECORD = r'''async () => {
   const context = frame.getContext('2d');
   const output = frame.captureStream(30);
   for (const track of live.getAudioTracks()) output.addTrack(track);
-  const recorder = new MediaRecorder(output, { mimeType: 'video/webm;codecs=vp8,opus', videoBitsPerSecond: 320000 });
+  const recorder = new MediaRecorder(output, { mimeType: 'video/webm;codecs=vp8,opus', videoBitsPerSecond: 2500000 });
   const chunks = [];
   recorder.ondataavailable = ({data}) => { if (data.size) chunks.push(data); };
   const draw = () => {
@@ -34,9 +34,11 @@ RECORD = r'''async () => {
     context.fillRect(0, 0, 768, 488);
     context.drawImage(input, 0, 42, 768, 432);
     const method = document.querySelector('#method');
+    const profile = document.querySelector('#profile');
     context.fillStyle = '#ece4f7';
     context.font = '18px system-ui';
-    context.fillText(`${method.selectedOptions[0].textContent}  ·  ${document.querySelector('#status').value}`, 18, 28);
+    const profileLabel = profile ? `${profile.value}  ·  ` : '';
+    context.fillText(`${profileLabel}${method.selectedOptions[0].textContent}  ·  ${document.querySelector('#status').value}`, 18, 28);
   };
   draw();
   const timer = setInterval(draw, 1000 / 30);
@@ -60,6 +62,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--revision', required=True)
+    parser.add_argument('--profile', default='fluid')
+    parser.add_argument('--filename', default='sense-profile.webm')
     parser.add_argument('--executable')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -72,20 +76,25 @@ def main():
                 browser = playwright.chromium.launch(channel=None if args.executable else 'chromium', executable_path=args.executable)
                 page = browser.new_page(viewport={'width': 860, 'height': 720}, device_scale_factor=1)
                 load(page, f'http://127.0.0.1:{server.server_port}/')
+                if page.locator('#profile').count():
+                    page.select_option('#profile', args.profile)
                 start(page)
                 page.evaluate(RECORD)
                 for method, name in enumerate(('noise', 'distance', 'branching', 'light')):
                     page.select_option('#method', str(method))
                     page.wait_for_timeout(1500)
-                    page.screenshot(path=str(args.output / f'{name}.png'))
+                    if args.profile == 'fluid':
+                        page.screenshot(path=str(args.output / f'{name}.png'))
                     page.wait_for_timeout(2000)
                     page.click('#update')
                     page.wait_for_timeout(4700)
-                (args.output / 'sense-profile.webm').write_bytes(b64decode(page.evaluate('window.finishDemo()')))
-                metadata = {'revision': args.revision, 'browser': f'Chromium {browser.version}', 'platform': platform.platform(),
+                (args.output / args.filename).write_bytes(b64decode(page.evaluate('window.finishDemo()')))
+                metadata = {'revision': args.revision, 'profile': args.profile, 'browser': f'Chromium {browser.version}',
+                            'platform': platform.platform(),
                             'renderer': page.evaluate('window.profileProbe.report().renderer'), 'viewport': '860×720, DPR 1'}
                 assert page.evaluate('window.profileProbe.report().updates') == 4
-                (args.output / 'recording.json').write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + '\n')
+                if args.profile == 'fluid':
+                    (args.output / 'recording.json').write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + '\n')
                 stop(page)
                 browser.close()
         finally:

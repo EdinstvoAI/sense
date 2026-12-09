@@ -1,10 +1,14 @@
-import { base, initialTrajectory, next, prepareTransition, probePlan, sampleSpace, soundControls, trajectoryAt } from './.generated/examples/profile-prototype/probe.js';
+import {
+  base, createGraphicsSampler, createRichSoundSampler, initialTrajectory, next, prepareTransition,
+  probePlan, resolveProfileId,
+} from './.generated/examples/profile-prototype/probe.js';
 import { createField } from './field.js';
 import { createStatistics } from './statistics.js';
 
 const canvas = document.querySelector('canvas');
 const status = document.querySelector('#status');
 const method = document.querySelector('#method');
+const profileSelect = document.querySelector('#profile');
 const quality = document.querySelector('#quality');
 const startButton = document.querySelector('#start');
 const updateButton = document.querySelector('#update');
@@ -32,6 +36,7 @@ function report(session) {
     skippedFrames: session.skippedFrames,
     audio: session.audio.state, sampleRate: session.audio.sampleRate, audibleSamples: session.audibleSamples,
     renderer: session.field.renderer, features: session.field.features,
+    profile: session.profile, seed: session.seed, lastGraphics: session.lastGraphics,
     productionTime: Math.max(0, session.audio.currentTime - session.epoch),
     updates: session.updates, activeEnergy: session.activeEnergy,
     maxControlError: session.maxControlError, audioChecks: session.audioChecks, lastAudio: session.lastAudio,
@@ -78,10 +83,11 @@ function render(session, stamp) {
       status.value = 'Параметры обновлены. Звук и графика продолжаются.';
     }
     const segment = segmentAt(session, time);
-    const frame = sampleSpace(segment, time);
-    session.activeEnergy = trajectoryAt(segment, time).effective.energy;
+    const { frame, graphics, baseParams } = session.sampleGraphics(segment, time);
+    session.activeEnergy = baseParams.energy;
     const before = performance.now();
-    const gpuMs = session.field.draw(time, frame, probePlan.graphics.seed, Number(method.value));
+    const gpuMs = session.field.draw(time, frame, probePlan.graphics.seed, Number(method.value), graphics);
+    session.lastGraphics.time = time;
     session.submission.push(performance.now() - before);
     if (gpuMs !== null) session.gpu.push(gpuMs);
     session.frames += 1;
@@ -117,10 +123,19 @@ function receive(session, data) {
     void stop('Ошибка профиля.');
   }
   if (data.type === 'sample') {
-    const expected = soundControls(sampleSpace(segmentAt(session, data.time), data.time));
-    const delta = Math.max(...Object.keys(expected).map((key) => Math.abs(expected[key] - data.controls[key])));
-    if (!Number.isFinite(delta)) session.issue = 'non-finite-controls';
-    else session.maxControlError = Math.max(delta, session.maxControlError);
+    if (data.profile !== session.profile) session.issue = 'profile-mismatch';
+    else if (data.seed !== session.seed) session.issue = 'seed-mismatch';
+    else if (!Number.isFinite(data.time) || data.time < 0 || data.time <= (session.lastAudio?.time ?? -1)) {
+      session.issue = 'invalid-sample-time';
+    } else {
+      const expected = session.expectedAudio;
+      session.sampleAudio(segmentAt(session, data.time), data.time, expected);
+      let delta = 0;
+      for (const key in expected) delta = Math.max(delta, Math.abs(expected[key] - data.controls?.[key]));
+      if (!Number.isFinite(delta)) session.issue = 'non-finite-controls';
+      else if (delta > 1e-8) session.issue = 'control-mismatch';
+      if (Number.isFinite(delta)) session.maxControlError = Math.max(delta, session.maxControlError);
+    }
     session.audioChecks += 1;
     session.lastAudio = data;
   }
@@ -159,6 +174,9 @@ function canFinishPreparation(attempt) {
 async function start() {
   if (lost || preparing || active) return;
   startButton.disabled = true;
+  if (profileSelect) profileSelect.disabled = true;
+  const profile = resolveProfileId(profileSelect?.value || 'fluid');
+  const seed = probePlan.spatialSeed;
   lastReport = null;
   const attempt = {};
   preparing = attempt;
@@ -175,16 +193,19 @@ async function start() {
     await audio.audioWorklet.addModule(oscillatorUrl);
     if (!canFinishPreparation(attempt)) return;
     const epoch = audio.currentTime + 0.1;
-    const initial = initialTrajectory(probePlan.spatialSeed, base);
+    const initial = initialTrajectory(seed, base);
     const node = attempt.node = new AudioWorkletNode(audio, 'profile-oscillator', {
-      numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { initial, epoch },
+      numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
+      processorOptions: { initial, epoch, profile, seed },
     });
     resources.nodes += 1;
     const analyser = audio.createAnalyser();
     analyser.fftSize = 128;
     node.connect(analyser).connect(audio.destination);
     const session = {
-      audio, field, node, analyser, epoch, samples: new Float32Array(analyser.fftSize),
+      audio, field, node, analyser, epoch, profile, seed, samples: new Float32Array(analyser.fftSize),
+      sampleGraphics: createGraphicsSampler(profile, seed), sampleAudio: createRichSoundSampler(profile, seed),
+      expectedAudio: {}, lastGraphics: { time: null },
       segment: initial, previous: null, pending: null, frameRequest: 0, lastFrame: null, frames: 0,
       intervals: createStatistics(), submission: createStatistics(0.1, 100), gpu: createStatistics(0.1, 100),
       audibleSamples: 0, updates: 0, expiredUpdates: 0, activeEnergy: base.energy, ackDelay: 0,
@@ -203,6 +224,7 @@ async function start() {
     await releasePreparation(attempt);
     if (lost) return;
     startButton.disabled = false;
+    if (profileSelect) profileSelect.disabled = false;
     status.value = error instanceof Error ? error.message : 'Не удалось запустить прототип.';
   }
 }
@@ -237,6 +259,7 @@ async function stop(message = 'Остановлено.') {
   await session.audio.close();
   resources.contexts -= 1;
   startButton.disabled = lost;
+  if (profileSelect) profileSelect.disabled = lost;
   status.value = message;
 }
 

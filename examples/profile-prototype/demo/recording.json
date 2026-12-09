@@ -1,7 +1,8 @@
 {
-  "revision": "f36af81",
-  "browser": "Chromium 148.0.7778.96",
-  "platform": "macOS-27.0.1-arm64-arm-64bit",
+  "revision": "2aba6c1",
+  "profile": "fluid",
+  "browser": "Chromium 151.0.7922.34",
+  "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
   "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
   "viewport": "860×720, DPR 1"
 }

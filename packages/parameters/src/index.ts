@@ -1,6 +1,24 @@
 import { invalidInput, readOwnFields } from '../../core/src/index.js';
 import type { InvalidInput, Result } from '../../core/src/index.js';
 
+export type {
+  MutableParameters,
+  VariationCoupling,
+  VariationScratch,
+  VariationSpec,
+  VaryingParameterName,
+} from './variation.js';
+export {
+  VARYING_PARAMETER_NAMES,
+  boundaryMargin,
+  createVariationScratch,
+  maxTransitionVariationRate,
+  maxVariationRate,
+  sampleVariation,
+  variationCurve,
+  writeEffectiveParameters,
+} from './variation.js';
+
 export const PARAMETER_NAMES = Object.freeze([
   'energy', 'valence', 'tension', 'warmth', 'depth', 'density',
   'organic', 'motion', 'complexity', 'rhythm', 'variation',

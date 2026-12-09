@@ -7,6 +7,18 @@ import { freezeSpatialFrame, validSpatialFrame } from './spatial.js';
 import type { SpatialFrame } from './spatial.js';
 
 export type { Position3, SpatialFeature, SpatialFrame } from './spatial.js';
+export type {
+  AudioProfileTargets,
+  GraphicsProfileTargets,
+  MutableAudioTargets,
+  MutableGraphicsTargets,
+  ProfileMatrixEvaluation,
+} from './matrix.js';
+export {
+  PROFILE_VARIATION_SPECS,
+  evaluateProfileMatrix,
+  writeProfileTargets,
+} from './matrix.js';
 
 export interface ProfileSample {
   readonly sessionSeconds: number;

@@ -1,3 +1,19 @@
+export type {
+  EngineCommand,
+  EngineError,
+  EngineOperationName,
+  EngineState,
+  SessionClock,
+  SessionSeconds,
+} from './lifecycle.js';
+export {
+  ALLOWED_COMMANDS_BY_STATE,
+  ALLOWED_STATE_TRANSITIONS,
+  ENGINE_STATES,
+  canRunCommandInState,
+  canTransitionState,
+} from './lifecycle.js';
+
 export type Result<Value, Failure> =
   | { readonly ok: true; readonly value: Value }
   | { readonly ok: false; readonly error: Failure };

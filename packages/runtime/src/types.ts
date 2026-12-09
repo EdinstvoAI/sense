@@ -3,6 +3,7 @@ import type { SemanticParameters } from '../../parameters/src/index.js';
 import type { ProfilePlan, ProfileRegistry } from '../../profiles/src/index.js';
 import type { SceneV1 } from '../../scenes/src/index.js';
 import type { SessionGate } from './gate.js';
+import type { SyncCoordinator } from './coordinator.js';
 
 export type OutputKind = 'audio' | 'graphics';
 
@@ -131,11 +132,13 @@ export interface RuntimeOptions {
   readonly clock: RuntimeClock;
   readonly timeouts?: RuntimeTimeouts;
   readonly leadFrames?: number;
+  readonly transitionHistoryCapacity?: number;
   readonly maxEventChainDepth?: number;
   readonly onListenerError?: (error: unknown) => void;
   readonly onRecursionLimit?: (limit: number) => void;
   readonly createGate?: () => SessionGate | null;
   readonly awaitStartDecision?: (gate: SessionGate, context: OperationContext) => Promise<void>;
+  readonly awaitUpdateDecision?: (coordinator: SyncCoordinator, sequence: number, context: OperationContext) => Promise<void>;
 }
 
 export interface RuntimeLifecycle {
@@ -147,6 +150,8 @@ export interface RuntimeLifecycle {
   dispose(): Promise<Result<void, EngineError>>;
   updateParameters(parameters: SemanticParameters): Promise<Result<void, EngineError>>;
   handleHostInterruption(source?: 'host' | 'graphics' | 'audio'): void;
+  sampleParametersAt(sessionSeconds: SessionSeconds): SemanticParameters | null;
+  transitionHistorySize(): number;
   snapshot(): EngineSnapshot;
   subscribe(listener: (event: EngineEvent) => void): () => void;
 }

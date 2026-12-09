@@ -57,7 +57,7 @@ stateDiagram-v2
 
 ## Владение ресурсами, отмена и дедлайны
 
-- **Проверка общей памяти до выделения ресурсов:** перед вызовом `prepare` у адаптеров Runtime проверяет доступность `SharedArrayBuffer`, `BigUint64Array` и `Atomics.isLockFree(8)`. При отказе возвращается `unsupported-device` (`reason: 'shared-memory-unavailable'`), оба выхода остаются нетронутыми.
+- **Проверка общей памяти до выделения ресурсов:** перед вызовом `prepare` у адаптеров Runtime проверяет доступность lock-free общей памяти (`createSessionGate()`): при наличии `BigUint64Array` + `Atomics.isLockFree(8)` выбирается 64-битный режим (`biguint64`, до `2³⁰ − 1` обновлений на ревизию), иначе автоматически используется универсальный 32-битный lock-free режим (`uint32` на `Int32Array` + `Atomics.isLockFree(4)`, до `16 383` обновлений на ревизию с теми же атомарными гарантиями CAS). Если недоступна даже 32-битная общая память, возвращается `unsupported-device` (`reason: 'shared-memory-unavailable'`), оба выхода остаются нетронутыми.
 - **Прямой путь отмены вне очереди (`stop` и `dispose`):** до первого `await` Runtime увеличивает счётчик `generation`, атомарно закрывает `SessionGate` через `Atomics.compareExchange` (`pending`/`authorized → cancelled`, `started → interrupted`), вызывает `audio.silence()`, запускает сигнал `PreparationCancellation.abort()` и переводит незавершённые операции в `cancelled`.
 - **Позднее завершение зависших операций:** если зависший `prepare` завершается успехом после отмены или таймаута, Runtime освобождает этот ресурс ровно один раз (учёт через `WeakSet` освобождённых выходов) и не публикует его в новом поколении. Поздний `reject` перехватывается без `unhandledRejection`.
 - **Дедлайны (по умолчанию, настраиваются через `RuntimeTimeouts`):**

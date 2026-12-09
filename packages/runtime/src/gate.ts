@@ -8,8 +8,12 @@ export const GATE_PHASE = Object.freeze({
 
 export type GatePhase = typeof GATE_PHASE[keyof typeof GATE_PHASE];
 
+export type SessionGateMode = 'biguint64' | 'uint32';
+
 export interface SessionGate {
   readonly buffer: SharedArrayBuffer;
+  readonly mode: SessionGateMode;
+  readonly maxSequence: number;
 }
 
 export interface DecodedGateWord {
@@ -19,13 +23,24 @@ export interface DecodedGateWord {
   readonly applied: number;
 }
 
-const PHASE_MASK = 7n;
-const CANDIDATE_AUTH_BIT = 1n << 3n;
-const SEQUENCE_MASK = (1n << 30n) - 1n;
-const CANDIDATE_SHIFT = 4n;
-const APPLIED_SHIFT = 34n;
+// 64-битная раскладка: 3 бита фазы + 1 бит разрешения кандидата + 30 бит кандидата + 30 бит применённого.
+const PHASE_MASK_64 = 7n;
+const CANDIDATE_AUTH_BIT_64 = 1n << 3n;
+const SEQUENCE_MASK_64 = (1n << 30n) - 1n;
+const CANDIDATE_SHIFT_64 = 4n;
+const APPLIED_SHIFT_64 = 34n;
+export const MAX_SEQUENCE_64 = Number(SEQUENCE_MASK_64);
 
-export function isSharedMemorySupported(): boolean {
+// 32-битная раскладка (универсальный lock-free fallback без Atomics.isLockFree(8)):
+// 3 бита фазы + 1 бит разрешения кандидата + 14 бит кандидата + 14 бит применённого.
+const PHASE_MASK_32 = 7;
+const CANDIDATE_AUTH_BIT_32 = 1 << 3;
+const SEQUENCE_MASK_32 = (1 << 14) - 1;
+const CANDIDATE_SHIFT_32 = 4;
+const APPLIED_SHIFT_32 = 18;
+export const MAX_SEQUENCE_32 = SEQUENCE_MASK_32;
+
+export function isSharedMemory64Supported(): boolean {
   return typeof SharedArrayBuffer === 'function'
     && typeof BigUint64Array === 'function'
     && typeof Atomics === 'object'
@@ -34,13 +49,44 @@ export function isSharedMemorySupported(): boolean {
     && Atomics.isLockFree(8);
 }
 
-export function createSessionGate(): SessionGate | null {
-  if (!isSharedMemorySupported()) return null;
+export function isSharedMemory32Supported(): boolean {
+  return typeof SharedArrayBuffer === 'function'
+    && typeof Int32Array === 'function'
+    && typeof Atomics === 'object'
+    && Atomics !== null
+    && typeof Atomics.isLockFree === 'function'
+    && Atomics.isLockFree(4);
+}
+
+export function isSharedMemorySupported(): boolean {
+  return isSharedMemory64Supported() || isSharedMemory32Supported();
+}
+
+/**
+ * Создаёт атомарную ячейку сессии.
+ * По умолчанию выбирает 64-битный режим при наличии lock-free 8-байтной атомики
+ * и автоматически откатывается на 32-битный lock-free режим на платформах без неё.
+ */
+export function createSessionGate(preferredMode?: SessionGateMode): SessionGate | null {
+  const mode: SessionGateMode | null = preferredMode
+    ? (preferredMode === 'biguint64'
+      ? (isSharedMemory64Supported() ? 'biguint64' : null)
+      : (isSharedMemory32Supported() ? 'uint32' : null))
+    : (isSharedMemory64Supported() ? 'biguint64' : (isSharedMemory32Supported() ? 'uint32' : null));
+
+  if (!mode) return null;
+
   try {
-    const buffer = new SharedArrayBuffer(8);
-    const view = new BigUint64Array(buffer);
-    Atomics.store(view, 0, GATE_PHASE.pending);
-    return Object.freeze({ buffer });
+    if (mode === 'biguint64') {
+      const buffer = new SharedArrayBuffer(8);
+      const view = new BigUint64Array(buffer);
+      Atomics.store(view, 0, GATE_PHASE.pending);
+      return Object.freeze({ buffer, mode: 'biguint64', maxSequence: MAX_SEQUENCE_64 });
+    }
+    const buffer = new SharedArrayBuffer(4);
+    const view = new Int32Array(buffer);
+    Atomics.store(view, 0, Number(GATE_PHASE.pending));
+    return Object.freeze({ buffer, mode: 'uint32', maxSequence: MAX_SEQUENCE_32 });
   } catch {
     return null;
   }
@@ -48,73 +94,94 @@ export function createSessionGate(): SessionGate | null {
 
 export function decodeGateWord(word: bigint): DecodedGateWord {
   return Object.freeze({
-    phase: (word & PHASE_MASK) as GatePhase,
-    candidateAuthorized: (word & CANDIDATE_AUTH_BIT) !== 0n,
-    candidate: Number((word >> CANDIDATE_SHIFT) & SEQUENCE_MASK),
-    applied: Number((word >> APPLIED_SHIFT) & SEQUENCE_MASK),
+    phase: (word & PHASE_MASK_64) as GatePhase,
+    candidateAuthorized: (word & CANDIDATE_AUTH_BIT_64) !== 0n,
+    candidate: Number((word >> CANDIDATE_SHIFT_64) & SEQUENCE_MASK_64),
+    applied: Number((word >> APPLIED_SHIFT_64) & SEQUENCE_MASK_64),
   });
 }
 
 export function encodeGateWord(state: DecodedGateWord): bigint {
-  return (state.phase & PHASE_MASK)
-    | (state.candidateAuthorized ? CANDIDATE_AUTH_BIT : 0n)
-    | ((BigInt(state.candidate) & SEQUENCE_MASK) << CANDIDATE_SHIFT)
-    | ((BigInt(state.applied) & SEQUENCE_MASK) << APPLIED_SHIFT);
+  return (state.phase & PHASE_MASK_64)
+    | (state.candidateAuthorized ? CANDIDATE_AUTH_BIT_64 : 0n)
+    | ((BigInt(state.candidate) & SEQUENCE_MASK_64) << CANDIDATE_SHIFT_64)
+    | ((BigInt(state.applied) & SEQUENCE_MASK_64) << APPLIED_SHIFT_64);
+}
+
+export function decodeGateWord32(word: number): DecodedGateWord {
+  const u = word >>> 0;
+  return Object.freeze({
+    phase: BigInt(u & PHASE_MASK_32) as GatePhase,
+    candidateAuthorized: (u & CANDIDATE_AUTH_BIT_32) !== 0,
+    candidate: (u >>> CANDIDATE_SHIFT_32) & SEQUENCE_MASK_32,
+    applied: (u >>> APPLIED_SHIFT_32) & SEQUENCE_MASK_32,
+  });
+}
+
+export function encodeGateWord32(state: DecodedGateWord): number {
+  return ((Number(state.phase) & PHASE_MASK_32)
+    | (state.candidateAuthorized ? CANDIDATE_AUTH_BIT_32 : 0)
+    | ((state.candidate & SEQUENCE_MASK_32) << CANDIDATE_SHIFT_32)
+    | ((state.applied & SEQUENCE_MASK_32) << APPLIED_SHIFT_32)) | 0;
 }
 
 export function readGateState(gate: SessionGate): DecodedGateWord {
+  if (gate.mode === 'uint32') {
+    const view = new Int32Array(gate.buffer);
+    return decodeGateWord32(Atomics.load(view, 0));
+  }
   const view = new BigUint64Array(gate.buffer);
   return decodeGateWord(Atomics.load(view, 0));
 }
 
-export function compareExchangeGate(gate: SessionGate, expected: bigint, next: bigint): boolean {
+function casGate(gate: SessionGate, expected: DecodedGateWord, next: DecodedGateWord): boolean {
+  if (gate.mode === 'uint32') {
+    const view = new Int32Array(gate.buffer);
+    const exp = encodeGateWord32(expected);
+    const nxt = encodeGateWord32(next);
+    return Atomics.compareExchange(view, 0, exp, nxt) === exp;
+  }
   const view = new BigUint64Array(gate.buffer);
-  return Atomics.compareExchange(view, 0, expected, next) === expected;
+  const exp = encodeGateWord(expected);
+  const nxt = encodeGateWord(next);
+  return Atomics.compareExchange(view, 0, exp, nxt) === exp;
 }
 
 export function tryAuthorizeGate(gate: SessionGate): boolean {
-  const view = new BigUint64Array(gate.buffer);
-  const current = Atomics.load(view, 0);
-  const decoded = decodeGateWord(current);
-  if (decoded.phase !== GATE_PHASE.pending) return false;
-  const next = encodeGateWord({ ...decoded, phase: GATE_PHASE.authorized });
-  return Atomics.compareExchange(view, 0, current, next) === current;
+  const current = readGateState(gate);
+  if (current.phase !== GATE_PHASE.pending) return false;
+  return casGate(gate, current, { ...current, phase: GATE_PHASE.authorized });
 }
 
 export function tryStartGate(gate: SessionGate): boolean {
-  const view = new BigUint64Array(gate.buffer);
-  const current = Atomics.load(view, 0);
-  const decoded = decodeGateWord(current);
-  if (decoded.phase !== GATE_PHASE.authorized) return false;
-  const next = encodeGateWord({ ...decoded, phase: GATE_PHASE.started });
-  return Atomics.compareExchange(view, 0, current, next) === current;
+  const current = readGateState(gate);
+  if (current.phase !== GATE_PHASE.authorized) return false;
+  return casGate(gate, current, { ...current, phase: GATE_PHASE.started });
 }
 
 /**
  * Атомарно закрывает ревизию при остановке, отмене или прерывании.
+ * Работает одинаково в 64-битном и 32-битном lock-free режимах:
  * - pending / authorized -> cancelled (вывод не открывался)
  * - started -> interrupted (вывод был открыт и прерывается)
  * - cancelled / interrupted -> остаётся в конечной фазе
- * Возвращает итоговую закрытую фазу.
  */
 export function closeGate(gate: SessionGate): GatePhase {
-  const view = new BigUint64Array(gate.buffer);
   for (;;) {
-    const current = Atomics.load(view, 0);
-    const decoded = decodeGateWord(current);
-    if (decoded.phase === GATE_PHASE.cancelled || decoded.phase === GATE_PHASE.interrupted) {
-      return decoded.phase;
+    const current = readGateState(gate);
+    if (current.phase === GATE_PHASE.cancelled || current.phase === GATE_PHASE.interrupted) {
+      return current.phase;
     }
-    const targetPhase = decoded.phase === GATE_PHASE.started
+    const targetPhase = current.phase === GATE_PHASE.started
       ? GATE_PHASE.interrupted
       : GATE_PHASE.cancelled;
-    const next = encodeGateWord({
+    const next: DecodedGateWord = {
       phase: targetPhase,
       candidateAuthorized: false,
       candidate: 0,
-      applied: decoded.applied,
-    });
-    if (Atomics.compareExchange(view, 0, current, next) === current) {
+      applied: current.applied,
+    };
+    if (casGate(gate, current, next)) {
       return targetPhase;
     }
   }

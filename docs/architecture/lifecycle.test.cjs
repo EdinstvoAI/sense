@@ -10,9 +10,15 @@ const {
 const { createProfileRegistry } = require('./.generated/profiles/src/index.js');
 const {
   GATE_PHASE,
+  MAX_SEQUENCE_32,
+  closeGate,
   createEventBus,
   createRuntimeLifecycle,
+  createSessionGate,
+  decodeGateWord32,
+  encodeGateWord32,
   readGateState,
+  tryAuthorizeGate,
   tryStartGate,
 } = require('./.generated/runtime/src/index.js');
 
@@ -403,8 +409,7 @@ test('Отмена зависшего prepare вне очереди освобо
       async dispose() { lateDisposed += 1; },
     },
   });
-  await Promise.resolve();
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(lateDisposed, 1);
   assert.equal(runtime.snapshot().state, 'stopped');
 });
@@ -572,4 +577,90 @@ test('Безопасный повторный вход в Runtime из callback 
   assert.deepEqual(badStart, { ok: false, error: { code: 'startup-timeout' } });
   assert.equal(readGateState(badBackends.stats.lastGate).phase, GATE_PHASE.cancelled);
   assert.equal(runtimeBad.snapshot().state, 'ready');
+});
+
+test('32-битный lock-free SessionGate даёт те же атомарные гарантии и работает в Runtime', async () => {
+  const gate32 = createSessionGate('uint32');
+  assert.notEqual(gate32, null);
+  assert.equal(gate32.mode, 'uint32');
+  assert.equal(gate32.maxSequence, MAX_SEQUENCE_32);
+
+  // Проверка кодирования/декодирования всех полей 32-битного слова.
+  const encoded = encodeGateWord32({
+    phase: GATE_PHASE.started,
+    candidateAuthorized: true,
+    candidate: MAX_SEQUENCE_32,
+    applied: 1234,
+  });
+  assert.deepEqual(decodeGateWord32(encoded), {
+    phase: GATE_PHASE.started,
+    candidateAuthorized: true,
+    candidate: MAX_SEQUENCE_32,
+    applied: 1234,
+  });
+
+  // Атомарные переходы в 32-битном режиме.
+  assert.equal(readGateState(gate32).phase, GATE_PHASE.pending);
+  assert.equal(tryAuthorizeGate(gate32), true);
+  assert.equal(tryStartGate(gate32), true);
+  assert.equal(closeGate(gate32), GATE_PHASE.interrupted);
+  assert.equal(tryStartGate(gate32), false);
+
+  // Полный цикл Runtime на 32-битной ячейке.
+  const clock = createFakeClock();
+  const backends = createFakeBackends();
+  const runtime = createRuntimeLifecycle({
+    registry: createTestRegistry(),
+    graphics: backends.graphics,
+    audio: backends.audio,
+    clock,
+    createGate: () => createSessionGate('uint32'),
+  });
+  assert.deepEqual(await runtime.prepare(createValidScene()), { ok: true, value: undefined });
+  assert.deepEqual(await runtime.start(), { ok: true, value: undefined });
+  assert.equal(backends.stats.lastGate.mode, 'uint32');
+  assert.equal(readGateState(backends.stats.lastGate).phase, GATE_PHASE.started);
+  assert.deepEqual(await runtime.stop(), { ok: true, value: undefined });
+  assert.equal(readGateState(backends.stats.lastGate).phase, GATE_PHASE.interrupted);
+});
+
+test('Регрессии ревью: reject графики указывает graphics, неверный ACK update отклоняется', async () => {
+  const clock = createFakeClock();
+  const rejectingGraphics = createFakeBackends({
+    onGraphicsPrepare: () => Promise.reject(new Error('GPU init crash')),
+  });
+  const runtime = createRuntimeLifecycle({
+    registry: createTestRegistry(),
+    graphics: rejectingGraphics.graphics,
+    audio: rejectingGraphics.audio,
+    clock,
+  });
+  const prepRes = await runtime.prepare(createValidScene());
+  assert.deepEqual(prepRes, {
+    ok: false,
+    error: { code: 'subsystem-failed', subsystem: 'graphics', recoverable: true },
+  });
+
+  // Неверный sequence в ACK updateParameters отклоняется с update-timeout.
+  const badUpdateBackends = createFakeBackends();
+  const origAudioPrepare = badUpdateBackends.audio.prepare;
+  badUpdateBackends.audio.prepare = async (plan, ctx, report) => {
+    const res = await origAudioPrepare(plan, ctx, report);
+    if (!res.ok) return res;
+    res.value.stageParameters = async (update, stageCtx) => ({
+      ok: true,
+      value: { output: 'audio', scope: stageCtx.scope, sequence: update.sequence + 99, firstAudioFrame: update.firstAudioFrame },
+    });
+    return res;
+  };
+  const runtime2 = createRuntimeLifecycle({
+    registry: createTestRegistry(),
+    graphics: badUpdateBackends.graphics,
+    audio: badUpdateBackends.audio,
+    clock,
+  });
+  await runtime2.prepare(createValidScene());
+  await runtime2.start();
+  const updRes = await runtime2.updateParameters(createValidScene().context.parameters);
+  assert.deepEqual(updRes, { ok: false, error: { code: 'update-timeout' } });
 });

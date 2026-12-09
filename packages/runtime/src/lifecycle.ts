@@ -167,7 +167,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
   let nextUpdateSequence = 1;
   let activeClockRevision: number | null = null;
 
-  let operationInFlight = false;
+  let activeOperationId: number | null = null;
   let activeCancellation: CancellationController | null = null;
   let disposePromise: Promise<Result<void, EngineError>> | null = null;
 
@@ -210,6 +210,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
     promise: Promise<T>,
     context: OperationContext,
     onTimeout: () => EngineError,
+    onReject: () => EngineError,
     onLateSuccess?: (value: T) => void,
   ): Promise<Result<T, EngineError>> {
     return new Promise((resolve) => {
@@ -253,10 +254,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         () => {
           // Позднее или штатное отклонение Promise перехватывается без unhandledRejection.
           if (!settled) {
-            finish({
-              ok: false,
-              error: { code: 'subsystem-failed', subsystem: 'audio', recoverable: true },
-            });
+            finish({ ok: false, error: onReject() });
           }
         },
       );
@@ -271,6 +269,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       output.dispose(ctx),
       ctx,
       () => ({ code: 'operation-timeout', operation: opName }),
+      () => ({ code: 'subsystem-failed', subsystem: output.output, recoverable: false }),
     ).then((res) => res.ok);
   }
 
@@ -307,7 +306,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
   function handleNotice(notice: AdapterNotice<OutputKind>): void {
     if (state === 'disposed' || state === 'stopping' || state === 'stopped') return;
     if (notice.scope.generation !== generation) return;
-    if (activeClockRevision !== null && notice.scope.clockRevision !== null && notice.scope.clockRevision !== activeClockRevision) {
+    if (notice.scope.clockRevision !== null && (activeClockRevision === null || notice.scope.clockRevision !== activeClockRevision)) {
       return;
     }
     if (notice.type === 'parameters-recorded') return;
@@ -339,7 +338,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
 
   async function launchSession(targetState: 'start' | 'resume'): Promise<Result<void, EngineError>> {
     const requiredCommand = targetState;
-    if (!canRunCommandInState(state, requiredCommand) || operationInFlight) {
+    if (!canRunCommandInState(state, requiredCommand) || activeOperationId !== null) {
       return { ok: false, error: { code: 'invalid-state' } };
     }
     if (!preparedGraphics || !preparedAudio || !activePlan || !currentParameters) {
@@ -347,14 +346,15 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
     }
 
     const opGeneration = generation;
+    const myOpId = nextOperationId++;
     const clockRevision = nextClockRevision++;
     const controller = createCancellationController();
     activeCancellation = controller;
-    operationInFlight = true;
+    activeOperationId = myOpId;
 
     const gate = makeGate();
     if (!gate) {
-      operationInFlight = false;
+      activeOperationId = null;
       activeCancellation = null;
       const err: EngineError = { code: 'unsupported-device', reason: 'shared-memory-unavailable' };
       emitError(err);
@@ -362,6 +362,16 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
     }
     activeGate = gate;
     activeClockRevision = clockRevision;
+    nextUpdateSequence = 1;
+
+    const abortLaunch = () => {
+      closeGate(gate);
+      if (activeGate === gate) {
+        activeGate = null;
+        activeClockRevision = null;
+        activeClock = null;
+      }
+    };
 
     const deadlineAt = clock.now() + timeouts.startupMs;
     const makeStepContext = (): OperationContext => Object.freeze({
@@ -381,23 +391,24 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         preparedAudio.activate(activateCtx),
         activateCtx,
         () => ({ code: 'startup-timeout' }),
+        () => ({ code: 'subsystem-failed', subsystem: 'audio', recoverable: true }),
       );
       if (!activated.ok) {
-        closeGate(gate);
+        abortLaunch();
         return activated;
       }
       if (!activated.value.ok) {
-        closeGate(gate);
+        abortLaunch();
         return activated.value;
       }
       if (opGeneration !== generation) {
-        closeGate(gate);
+        abortLaunch();
         return { ok: false, error: { code: 'cancelled' } };
       }
 
       const anchorRes = preparedAudio.anchor();
       if (!anchorRes.ok) {
-        closeGate(gate);
+        abortLaunch();
         return anchorRes;
       }
       const { frame: anchorFrame, sampleRate } = anchorRes.value;
@@ -422,8 +433,18 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       const audioArmCtx = makeStepContext();
       const graphicsArmCtx = makeStepContext();
       const [audioAckRes, graphicsAckRes] = await Promise.all([
-        raceWithBudget(preparedAudio.arm(sessionStart, audioArmCtx), audioArmCtx, () => ({ code: 'startup-timeout' })),
-        raceWithBudget(preparedGraphics.arm(sessionStart, graphicsArmCtx), graphicsArmCtx, () => ({ code: 'startup-timeout' })),
+        raceWithBudget(
+          preparedAudio.arm(sessionStart, audioArmCtx),
+          audioArmCtx,
+          () => ({ code: 'startup-timeout' }),
+          () => ({ code: 'subsystem-failed', subsystem: 'audio', recoverable: true }),
+        ),
+        raceWithBudget(
+          preparedGraphics.arm(sessionStart, graphicsArmCtx),
+          graphicsArmCtx,
+          () => ({ code: 'startup-timeout' }),
+          () => ({ code: 'subsystem-failed', subsystem: 'graphics', recoverable: true }),
+        ),
       ]);
 
       const validateAck = <O extends OutputKind>(
@@ -443,7 +464,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       const audioErr = validateAck(audioAckRes, 'audio', audioArmCtx.scope);
       const graphicsErr = validateAck(graphicsAckRes, 'graphics', graphicsArmCtx.scope);
       if (audioErr || graphicsErr || opGeneration !== generation || clock.now() >= deadlineAt) {
-        closeGate(gate);
+        abortLaunch();
         const failure = opGeneration !== generation
           ? { code: 'cancelled' as const }
           : (audioErr ?? graphicsErr ?? { code: 'startup-timeout' as const });
@@ -452,7 +473,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
 
       // 3. Атомарная авторизация общей ячейки (pending -> authorized).
       if (!tryAuthorizeGate(gate)) {
-        closeGate(gate);
+        abortLaunch();
         return { ok: false, error: { code: 'cancelled' } };
       }
 
@@ -463,9 +484,10 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
           options.awaitStartDecision(gate, decisionCtx),
           decisionCtx,
           () => ({ code: 'startup-timeout' }),
+          () => ({ code: 'subsystem-failed', subsystem: 'audio', recoverable: true }),
         );
         if (!decisionRes.ok) {
-          closeGate(gate);
+          abortLaunch();
           return decisionRes;
         }
       } else {
@@ -474,7 +496,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
 
       const finalPhase = readGateState(gate).phase;
       if (opGeneration !== generation || finalPhase !== GATE_PHASE.started) {
-        closeGate(gate);
+        abortLaunch();
         return { ok: false, error: { code: 'cancelled' } };
       }
 
@@ -482,13 +504,13 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       return { ok: true, value: undefined };
     } finally {
       if (activeCancellation === controller) activeCancellation = null;
-      operationInFlight = false;
+      if (activeOperationId === myOpId) activeOperationId = null;
     }
   }
 
   return {
     async prepare(input?: unknown): Promise<Result<void, EngineError>> {
-      if (!canRunCommandInState(state, 'prepare') || operationInFlight) {
+      if (!canRunCommandInState(state, 'prepare') || activeOperationId !== null) {
         return { ok: false, error: { code: 'invalid-state' } };
       }
 
@@ -511,9 +533,10 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       }
 
       const opGeneration = generation;
+      const myOpId = nextOperationId++;
       const controller = createCancellationController();
       activeCancellation = controller;
-      operationInFlight = true;
+      activeOperationId = myOpId;
       setState('preparing');
 
       const graphicsCtx = createContext(opGeneration, null, timeouts.prepareMs, controller.signal);
@@ -526,18 +549,29 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         return safeDisposeOutput(out, 'dispose', timeouts.disposeMs);
       };
 
+      const gPromise = graphicsBackend.prepare(planResult.value.graphics, graphicsCtx, handleNotice).then((res) => {
+        if (res.ok && opGeneration === generation) preparedGraphics = res.value;
+        return res;
+      });
+      const aPromise = audioBackend.prepare(planResult.value.audio, audioCtx, handleNotice).then((res) => {
+        if (res.ok && opGeneration === generation) preparedAudio = res.value;
+        return res;
+      });
+
       try {
         const [gRes, aRes] = await Promise.all([
           raceWithBudget(
-            graphicsBackend.prepare(planResult.value.graphics, graphicsCtx, handleNotice),
+            gPromise,
             graphicsCtx,
             () => ({ code: 'operation-timeout', operation: 'prepare' }),
+            () => ({ code: 'subsystem-failed', subsystem: 'graphics', recoverable: true }),
             (lateVal) => { if (lateVal.ok) void disposeOnce(lateVal.value); },
           ),
           raceWithBudget(
-            audioBackend.prepare(planResult.value.audio, audioCtx, handleNotice),
+            aPromise,
             audioCtx,
             () => ({ code: 'operation-timeout', operation: 'prepare' }),
+            () => ({ code: 'subsystem-failed', subsystem: 'audio', recoverable: true }),
             (lateVal) => { if (lateVal.ok) void disposeOnce(lateVal.value); },
           ),
         ]);
@@ -546,6 +580,10 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         const aOut = aRes.ok && aRes.value.ok ? aRes.value.value : null;
 
         if (opGeneration !== generation || !gOut || !aOut) {
+          if (opGeneration === generation) {
+            preparedGraphics = null;
+            preparedAudio = null;
+          }
           await Promise.all([disposeOnce(gOut), disposeOnce(aOut)]);
           if (opGeneration === generation && state === 'preparing') {
             setState('failed');
@@ -568,7 +606,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         return { ok: true, value: undefined };
       } finally {
         if (activeCancellation === controller) activeCancellation = null;
-        operationInFlight = false;
+        if (activeOperationId === myOpId) activeOperationId = null;
       }
     },
 
@@ -581,7 +619,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
     },
 
     async pause(): Promise<Result<void, EngineError>> {
-      if (!canRunCommandInState(state, 'pause') || operationInFlight) {
+      if (!canRunCommandInState(state, 'pause') || activeOperationId !== null) {
         return { ok: false, error: { code: 'invalid-state' } };
       }
       if (!preparedGraphics || !preparedAudio) {
@@ -589,9 +627,10 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       }
 
       const opGeneration = generation;
+      const myOpId = nextOperationId++;
       const controller = createCancellationController();
       activeCancellation = controller;
-      operationInFlight = true;
+      activeOperationId = myOpId;
 
       try {
         updatePositionFromAnchor();
@@ -603,8 +642,18 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         const gCtx = createContext(opGeneration, null, timeouts.pauseMs, controller.signal);
         const aCtx = createContext(opGeneration, null, timeouts.pauseMs, controller.signal);
         const [gRes, aRes] = await Promise.all([
-          raceWithBudget(preparedGraphics.pause(position, gCtx), gCtx, () => ({ code: 'operation-timeout', operation: 'pause' })),
-          raceWithBudget(preparedAudio.pause(position, aCtx), aCtx, () => ({ code: 'operation-timeout', operation: 'pause' })),
+          raceWithBudget(
+            preparedGraphics.pause(position, gCtx),
+            gCtx,
+            () => ({ code: 'operation-timeout', operation: 'pause' }),
+            () => ({ code: 'subsystem-failed', subsystem: 'graphics', recoverable: true }),
+          ),
+          raceWithBudget(
+            preparedAudio.pause(position, aCtx),
+            aCtx,
+            () => ({ code: 'operation-timeout', operation: 'pause' }),
+            () => ({ code: 'subsystem-failed', subsystem: 'audio', recoverable: true }),
+          ),
         ]);
         if (opGeneration !== generation) {
           return { ok: false, error: { code: 'cancelled' } };
@@ -618,12 +667,12 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         return { ok: true, value: undefined };
       } finally {
         if (activeCancellation === controller) activeCancellation = null;
-        operationInFlight = false;
+        if (activeOperationId === myOpId) activeOperationId = null;
       }
     },
 
     async updateParameters(parameters: SemanticParameters): Promise<Result<void, EngineError>> {
-      if (!canRunCommandInState(state, 'updateParameters') || operationInFlight) {
+      if (!canRunCommandInState(state, 'updateParameters') || activeOperationId !== null) {
         return { ok: false, error: { code: 'invalid-state' } };
       }
       const checked = validateSemanticParameters(parameters);
@@ -637,12 +686,19 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         currentParameters = checked.value;
         return { ok: true, value: undefined };
       }
+      if (!activeGate) {
+        return { ok: false, error: { code: 'invalid-state' } };
+      }
+      if (nextUpdateSequence > activeGate.maxSequence) {
+        return { ok: false, error: { code: 'capacity-exceeded' } };
+      }
 
       const opGeneration = generation;
+      const myOpId = nextOperationId++;
       const clockRev = activeClockRevision;
       const controller = createCancellationController();
       activeCancellation = controller;
-      operationInFlight = true;
+      activeOperationId = myOpId;
 
       try {
         updatePositionFromAnchor();
@@ -664,8 +720,18 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         const gCtx = createContext(opGeneration, clockRev, timeouts.updateMs, controller.signal);
         const aCtx = createContext(opGeneration, clockRev, timeouts.updateMs, controller.signal);
         const [gRes, aRes] = await Promise.all([
-          raceWithBudget(preparedGraphics.stageParameters(update, gCtx), gCtx, () => ({ code: 'update-timeout' })),
-          raceWithBudget(preparedAudio.stageParameters(update, aCtx), aCtx, () => ({ code: 'update-timeout' })),
+          raceWithBudget(
+            preparedGraphics.stageParameters(update, gCtx),
+            gCtx,
+            () => ({ code: 'update-timeout' }),
+            () => ({ code: 'subsystem-failed', subsystem: 'graphics', recoverable: true }),
+          ),
+          raceWithBudget(
+            preparedAudio.stageParameters(update, aCtx),
+            aCtx,
+            () => ({ code: 'update-timeout' }),
+            () => ({ code: 'subsystem-failed', subsystem: 'audio', recoverable: true }),
+          ),
         ]);
 
         if (opGeneration !== generation) return { ok: false, error: { code: 'cancelled' } };
@@ -674,11 +740,22 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         if (!aRes.ok) return aRes;
         if (!aRes.value.ok) return aRes.value;
 
+        const gAck = gRes.value.value;
+        const aAck = aRes.value.value;
+        if (
+          gAck.output !== 'graphics' || !isMatchingScope(gAck.scope, gCtx.scope)
+          || gAck.sequence !== sequence || gAck.firstAudioFrame !== firstAudioFrame
+          || aAck.output !== 'audio' || !isMatchingScope(aAck.scope, aCtx.scope)
+          || aAck.sequence !== sequence || aAck.firstAudioFrame !== firstAudioFrame
+        ) {
+          return { ok: false, error: { code: 'update-timeout' } };
+        }
+
         currentParameters = checked.value;
         return { ok: true, value: undefined };
       } finally {
         if (activeCancellation === controller) activeCancellation = null;
-        operationInFlight = false;
+        if (activeOperationId === myOpId) activeOperationId = null;
       }
     },
 
@@ -692,7 +769,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       preparedAudio?.silence();
       activeCancellation?.abort();
       activeCancellation = null;
-      operationInFlight = false;
+      activeOperationId = null;
       setState('stopping');
 
       const released = await releaseOutputs('stop', timeouts.stopMs);
@@ -720,7 +797,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       preparedAudio?.silence();
       activeCancellation?.abort();
       activeCancellation = null;
-      operationInFlight = false;
+      activeOperationId = null;
 
       disposePromise = (async () => {
         const released = await releaseOutputs('dispose', timeouts.disposeMs);

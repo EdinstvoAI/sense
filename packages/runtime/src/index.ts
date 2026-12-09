@@ -18,7 +18,11 @@ export {
   isSharedMemory64Supported,
   isSharedMemorySupported,
   readGateState,
+  tryApplyCandidate,
+  tryAuthorizeCandidate,
   tryAuthorizeGate,
+  tryCancelCandidate,
+  tryStageCandidate,
   tryStartGate,
 } from './gate.js';
 

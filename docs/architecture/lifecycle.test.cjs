@@ -11,14 +11,21 @@ const { createProfileRegistry } = require('./.generated/profiles/src/index.js');
 const {
   GATE_PHASE,
   MAX_SEQUENCE_32,
+  MAX_SEQUENCE_64,
   closeGate,
   createEventBus,
   createRuntimeLifecycle,
   createSessionGate,
+  decodeGateWord,
   decodeGateWord32,
+  encodeGateWord,
   encodeGateWord32,
   readGateState,
+  tryApplyCandidate,
+  tryAuthorizeCandidate,
   tryAuthorizeGate,
+  tryCancelCandidate,
+  tryStageCandidate,
   tryStartGate,
 } = require('./.generated/runtime/src/index.js');
 
@@ -663,4 +670,57 @@ test('Регрессии ревью: reject графики указывает gr
   await runtime2.start();
   const updRes = await runtime2.updateParameters(createValidScene().context.parameters);
   assert.deepEqual(updRes, { ok: false, error: { code: 'update-timeout' } });
+});
+
+test('Аудит 64/32-битной атомарной ячейки: границы, запрет переполнения, CAS кандидата и короткий буфер', () => {
+  for (const mode of ['biguint64', 'uint32']) {
+    const gate = createSessionGate(mode);
+    assert.notEqual(gate, null);
+    const maxSeq = mode === 'biguint64' ? MAX_SEQUENCE_64 : MAX_SEQUENCE_32;
+    const encode = mode === 'biguint64' ? encodeGateWord : encodeGateWord32;
+    const decode = mode === 'biguint64' ? decodeGateWord : decodeGateWord32;
+
+    // Граничный максимум (включая старший бит 31 в uint32) кодируется и декодируется без потери битов.
+    const edge = { phase: GATE_PHASE.interrupted, candidateAuthorized: true, candidate: maxSeq, applied: maxSeq };
+    assert.deepEqual(decode(encode(edge)), edge);
+
+    // Тихое переполнение, отрицательные значения, NaN и невалидная фаза запрещены.
+    assert.throws(() => encode({ ...edge, candidate: maxSeq + 1 }), RangeError);
+    assert.throws(() => encode({ ...edge, applied: -1 }), RangeError);
+    assert.throws(() => encode({ ...edge, candidate: Number.NaN }), RangeError);
+    assert.throws(() => encode({ ...edge, phase: 5n }), RangeError);
+
+    // Полный цикл кандидата и атомарное закрытие с сохранением applied.
+    assert.equal(tryAuthorizeGate(gate), true);
+    assert.equal(tryStartGate(gate), true);
+    assert.equal(tryStageCandidate(gate, maxSeq + 1), false);
+    assert.equal(tryStageCandidate(gate, 1), true);
+    assert.equal(tryStageCandidate(gate, 2), false); // слот занят
+    assert.equal(tryApplyCandidate(gate, 1), false); // ещё не авторизован
+    assert.equal(tryAuthorizeCandidate(gate, 1), true);
+    assert.equal(tryApplyCandidate(gate, 1), true);
+    assert.deepEqual(readGateState(gate), {
+      phase: GATE_PHASE.started,
+      candidateAuthorized: false,
+      candidate: 0,
+      applied: 1,
+    });
+
+    // Новый кандидат отменяется, затем ставится ещё один и закрывается через closeGate.
+    assert.equal(tryStageCandidate(gate, 2), true);
+    assert.equal(tryCancelCandidate(gate, 2), true);
+    assert.equal(tryStageCandidate(gate, maxSeq), true);
+    assert.equal(closeGate(gate), GATE_PHASE.interrupted);
+    assert.deepEqual(readGateState(gate), {
+      phase: GATE_PHASE.interrupted,
+      candidateAuthorized: false,
+      candidate: 0,
+      applied: 1,
+    });
+    assert.equal(tryApplyCandidate(gate, maxSeq), false);
+  }
+
+  // Защита от обрезанного SharedArrayBuffer.
+  const tinyGate = { buffer: new SharedArrayBuffer(2), mode: 'uint32', maxSequence: MAX_SEQUENCE_32 };
+  assert.throws(() => readGateState(tinyGate), RangeError);
 });

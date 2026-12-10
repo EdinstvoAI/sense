@@ -14,6 +14,20 @@ export {
   canTransitionState,
 } from './lifecycle.js';
 
+export type {
+  AudioTimestampSource,
+  DriftThresholds,
+  OutputTimestampSample,
+} from './timeline.js';
+export {
+  DEFAULT_DRIFT_THRESHOLDS,
+  audioFrameToSessionSeconds,
+  isOutputTimestampValid,
+  measureSyncDriftMs,
+  presentationSessionSeconds,
+  sessionSecondsToAudioFrame,
+} from './timeline.js';
+
 export type Result<Value, Failure> =
   | { readonly ok: true; readonly value: Value }
   | { readonly ok: false; readonly error: Failure };

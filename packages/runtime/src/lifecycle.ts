@@ -1,4 +1,5 @@
 import {
+  audioFrameToSessionSeconds,
   canRunCommandInState,
   invalidInput,
   readOwnFields,
@@ -12,20 +13,18 @@ import type {
   SessionSeconds,
 } from '../../core/src/index.js';
 import { validateSemanticParameters } from '../../parameters/src/index.js';
-import type { SemanticParameters } from '../../parameters/src/index.js';
+import type { MutableParameters, SemanticParameters } from '../../parameters/src/index.js';
 import type { ProfilePlan } from '../../profiles/src/index.js';
 import { validateSemanticContext } from '../../scenes/src/index.js';
 import type { SceneV1 } from '../../scenes/src/index.js';
+import { wrapSessionGate } from './coordinator.js';
+import type { SyncCoordinator } from './coordinator.js';
 import { createEventBus } from './events.js';
 import {
   GATE_PHASE,
-  closeGate,
   createSessionGate,
-  readGateState,
-  tryAuthorizeGate,
-  tryStartGate,
 } from './gate.js';
-import type { SessionGate } from './gate.js';
+import { createTransitionHistory } from './transitions.js';
 import type {
   AdapterNotice,
   ArmAcknowledgement,
@@ -144,6 +143,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
   };
   const leadFrames = options.leadFrames ?? DEFAULT_LEAD_FRAMES;
   const makeGate = options.createGate ?? createSessionGate;
+  const history = createTransitionHistory(options.transitionHistoryCapacity);
 
   const bus = createEventBus<EngineEvent>({
     maxChainDepth: options.maxEventChainDepth,
@@ -158,13 +158,14 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
   let activePlan: ProfilePlan | null = null;
   let preparedGraphics: PreparedGraphics | null = null;
   let preparedAudio: PreparedAudio | null = null;
-  let activeGate: SessionGate | null = null;
+  let activeCoordinator: SyncCoordinator | null = null;
   let activeClock: SessionClock | null = null;
 
   let generation = 0;
   let nextOperationId = 1;
   let nextClockRevision = 1;
   let nextUpdateSequence = 1;
+  let lastScheduledAudioFrame = 0;
   let activeClockRevision: number | null = null;
 
   let activeOperationId: number | null = null;
@@ -281,7 +282,8 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
     activePlan = null;
     activeClock = null;
     activeClockRevision = null;
-    activeGate = null;
+    activeCoordinator = null;
+    history.clear();
 
     const [gOk, aOk] = await Promise.all([
       safeDisposeOutput(g, opName, budgetMs),
@@ -309,14 +311,17 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
     if (notice.scope.clockRevision !== null && (activeClockRevision === null || notice.scope.clockRevision !== activeClockRevision)) {
       return;
     }
-    if (notice.type === 'parameters-recorded') return;
+    if (notice.type === 'parameters-recorded') {
+      history.acknowledgeConsumed(notice.output, notice.sequence);
+      return;
+    }
 
     if (notice.type === 'interruption') {
       if (state === 'running' || state === 'paused') {
         if (state === 'running') updatePositionFromAnchor();
-        if (activeGate) closeGate(activeGate);
+        if (activeCoordinator) activeCoordinator.close();
         preparedAudio?.silence();
-        activeGate = null;
+        activeCoordinator = null;
         activeClockRevision = null;
         bus.emit({ type: 'interruption', source: notice.output });
         setState('interrupted');
@@ -326,9 +331,9 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
 
     if (notice.type === 'error') {
       if (state === 'running') updatePositionFromAnchor();
-      if (activeGate) closeGate(activeGate);
+      if (activeCoordinator) activeCoordinator.close();
       preparedAudio?.silence();
-      activeGate = null;
+      activeCoordinator = null;
       activeClockRevision = null;
       emitError(notice.error);
       const recoverable = notice.error.code === 'subsystem-failed' ? notice.error.recoverable : true;
@@ -360,14 +365,16 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       emitError(err);
       return { ok: false, error: err };
     }
-    activeGate = gate;
+    const coordinator = wrapSessionGate(gate);
+    activeCoordinator = coordinator;
     activeClockRevision = clockRevision;
     nextUpdateSequence = 1;
+    lastScheduledAudioFrame = 0;
 
     const abortLaunch = () => {
-      closeGate(gate);
-      if (activeGate === gate) {
-        activeGate = null;
+      coordinator.close();
+      if (activeCoordinator === coordinator) {
+        activeCoordinator = null;
         activeClockRevision = null;
         activeClock = null;
       }
@@ -413,6 +420,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       }
       const { frame: anchorFrame, sampleRate } = anchorRes.value;
       const firstAudioFrame = anchorFrame + leadFrames;
+      lastScheduledAudioFrame = firstAudioFrame;
       const sessionClock: SessionClock = Object.freeze({
         revision: clockRevision,
         anchorFrame: firstAudioFrame,
@@ -472,7 +480,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       }
 
       // 3. Атомарная авторизация общей ячейки (pending -> authorized).
-      if (!tryAuthorizeGate(gate)) {
+      if (!coordinator.authorize()) {
         abortLaunch();
         return { ok: false, error: { code: 'cancelled' } };
       }
@@ -491,15 +499,23 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
           return decisionRes;
         }
       } else {
-        tryStartGate(gate);
+        coordinator.start();
       }
 
-      const finalPhase = readGateState(gate).phase;
+      const finalPhase = coordinator.read().phase;
       if (opGeneration !== generation || finalPhase !== GATE_PHASE.started) {
         abortLaunch();
         return { ok: false, error: { code: 'cancelled' } };
       }
 
+      if (currentParameters) {
+        const snapshotAtResume = {} as MutableParameters;
+        const resumedParams = history.sampleAt(position, snapshotAtResume)
+          ? Object.freeze(snapshotAtResume)
+          : currentParameters;
+        currentParameters = resumedParams;
+        history.initialize(resumedParams, position);
+      }
       setState('running');
       return { ok: true, value: undefined };
     } finally {
@@ -602,6 +618,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         preparedGraphics = gOut;
         preparedAudio = aOut;
         position = 0;
+        history.initialize(validatedScene.context.parameters, 0);
         setState('ready');
         return { ok: true, value: undefined };
       } finally {
@@ -634,9 +651,9 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
 
       try {
         updatePositionFromAnchor();
-        if (activeGate) closeGate(activeGate);
+        if (activeCoordinator) activeCoordinator.close();
         preparedAudio.silence();
-        activeGate = null;
+        activeCoordinator = null;
         activeClockRevision = null;
 
         const gCtx = createContext(opGeneration, null, timeouts.pauseMs, controller.signal);
@@ -684,12 +701,17 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       // В ready или paused обновление фиксирует проверенную копию без запуска выходов.
       if (state === 'ready' || state === 'paused') {
         currentParameters = checked.value;
+        history.initialize(checked.value, position);
         return { ok: true, value: undefined };
       }
-      if (!activeGate) {
+      const coordinator = activeCoordinator;
+      if (!coordinator) {
         return { ok: false, error: { code: 'invalid-state' } };
       }
-      if (nextUpdateSequence > activeGate.maxSequence) {
+      if (history.size() >= history.capacity) {
+        return { ok: false, error: { code: 'capacity-exceeded' } };
+      }
+      if (nextUpdateSequence > coordinator.maxSequence) {
         return { ok: false, error: { code: 'capacity-exceeded' } };
       }
 
@@ -700,21 +722,41 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       activeCancellation = controller;
       activeOperationId = myOpId;
 
+      const sequence = nextUpdateSequence++;
+      const staged = coordinator.stageCandidate(sequence);
+      if (!staged.ok) {
+        activeCancellation = null;
+        activeOperationId = null;
+        return staged;
+      }
+
       try {
         updatePositionFromAnchor();
         const anchorRes = preparedAudio.anchor();
-        if (!anchorRes.ok) return anchorRes;
-        const firstAudioFrame = anchorRes.value.frame + leadFrames;
-        const sequence = nextUpdateSequence++;
+        if (!anchorRes.ok) {
+          coordinator.cancelCandidate(sequence);
+          return anchorRes;
+        }
+        // Гарантируем строгую монотонность целевого аудиокадра даже при двух вызовах в одном 128-сэмпловом кванте.
+        const firstAudioFrame = Math.max(anchorRes.value.frame + leadFrames, lastScheduledAudioFrame + 1);
+        lastScheduledAudioFrame = firstAudioFrame;
+        const targetAt = activeClock
+          ? audioFrameToSessionSeconds(activeClock, firstAudioFrame)
+          : position;
+        const fromAtTarget = {} as MutableParameters;
+        const transitionFrom = history.sampleAt(targetAt, fromAtTarget)
+          ? Object.freeze(fromAtTarget)
+          : currentParameters;
+        const transition = Object.freeze({
+          at: targetAt,
+          duration: 0.7,
+          from: transitionFrom,
+          to: checked.value,
+        });
         const update = Object.freeze({
           sequence,
           firstAudioFrame,
-          transition: Object.freeze({
-            at: position,
-            duration: 0.7,
-            from: currentParameters,
-            to: checked.value,
-          }),
+          transition,
         });
 
         const gCtx = createContext(opGeneration, clockRev, timeouts.updateMs, controller.signal);
@@ -734,11 +776,17 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
           ),
         ]);
 
-        if (opGeneration !== generation) return { ok: false, error: { code: 'cancelled' } };
-        if (!gRes.ok) return gRes;
-        if (!gRes.value.ok) return gRes.value;
-        if (!aRes.ok) return aRes;
-        if (!aRes.value.ok) return aRes.value;
+        if (opGeneration !== generation) {
+          coordinator.cancelCandidate(sequence);
+          return { ok: false, error: { code: 'cancelled' } };
+        }
+        if (!gRes.ok || !gRes.value.ok || !aRes.ok || !aRes.value.ok) {
+          coordinator.cancelCandidate(sequence);
+          if (!gRes.ok) return gRes;
+          if (!gRes.value.ok) return gRes.value;
+          if (!aRes.ok) return aRes;
+          return aRes.value.ok ? { ok: false, error: { code: 'update-timeout' } } : aRes.value;
+        }
 
         const gAck = gRes.value.value;
         const aAck = aRes.value.value;
@@ -748,9 +796,46 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
           || aAck.output !== 'audio' || !isMatchingScope(aAck.scope, aCtx.scope)
           || aAck.sequence !== sequence || aAck.firstAudioFrame !== firstAudioFrame
         ) {
+          coordinator.cancelCandidate(sequence);
           return { ok: false, error: { code: 'update-timeout' } };
         }
 
+        if (!coordinator.authorizeCandidate(sequence)) {
+          coordinator.cancelCandidate(sequence);
+          return { ok: false, error: { code: 'cancelled' } };
+        }
+
+        const decisionCtx = createContext(opGeneration, clockRev, timeouts.updateMs, controller.signal);
+        let decisionError: EngineError | null = null;
+        if (options.awaitUpdateDecision) {
+          const decisionRes = await raceWithBudget(
+            options.awaitUpdateDecision(coordinator, sequence, decisionCtx),
+            decisionCtx,
+            () => ({ code: 'update-timeout' }),
+            () => ({ code: 'subsystem-failed', subsystem: 'audio', recoverable: true }),
+          );
+          if (!decisionRes.ok) {
+            coordinator.cancelCandidate(sequence);
+            decisionError = decisionRes.error;
+          }
+        } else {
+          coordinator.applyCandidate(sequence);
+        }
+
+        const gateState = coordinator.read();
+        if (opGeneration !== generation) {
+          coordinator.cancelCandidate(sequence);
+          return { ok: false, error: { code: 'cancelled' } };
+        }
+        // Если AudioWorklet успел атомарно применить кандидата до отмены/таймаута,
+        // синхронизируем историю с фактическим состоянием звука.
+        if (gateState.applied !== sequence) {
+          coordinator.cancelCandidate(sequence);
+          return { ok: false, error: decisionError ?? { code: 'cancelled' } };
+        }
+
+        const recorded = history.recordApplied(sequence, transition);
+        if (!recorded.ok) return recorded;
         currentParameters = checked.value;
         return { ok: true, value: undefined };
       } finally {
@@ -765,7 +850,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       }
       // Прямой путь вне очереди: синхронно до первого await отзываем поколение и закрываем ячейку.
       generation += 1;
-      if (activeGate) closeGate(activeGate);
+      if (activeCoordinator) activeCoordinator.close();
       preparedAudio?.silence();
       activeCancellation?.abort();
       activeCancellation = null;
@@ -793,7 +878,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
 
       // Прямой путь вне очереди: синхронно закрываем поколение, ячейку и отменяем всё.
       generation += 1;
-      if (activeGate) closeGate(activeGate);
+      if (activeCoordinator) activeCoordinator.close();
       preparedAudio?.silence();
       activeCancellation?.abort();
       activeCancellation = null;
@@ -818,12 +903,22 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
     handleHostInterruption(source: 'host' | 'graphics' | 'audio' = 'host'): void {
       if (state !== 'running' && state !== 'paused') return;
       if (state === 'running') updatePositionFromAnchor();
-      if (activeGate) closeGate(activeGate);
+      if (activeCoordinator) activeCoordinator.close();
       preparedAudio?.silence();
-      activeGate = null;
+      activeCoordinator = null;
       activeClockRevision = null;
       bus.emit({ type: 'interruption', source });
       setState('interrupted');
+    },
+
+    sampleParametersAt(sessionSeconds: SessionSeconds): SemanticParameters | null {
+      const out = {} as MutableParameters;
+      if (!history.sampleAt(sessionSeconds, out)) return null;
+      return Object.freeze(out);
+    },
+
+    transitionHistorySize(): number {
+      return history.size();
     },
 
     snapshot(): EngineSnapshot {

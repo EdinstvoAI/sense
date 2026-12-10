@@ -62,4 +62,23 @@ export type {
   SessionStart,
 } from './types.js';
 
+export type {
+  CoordinatorCapability,
+  SyncCoordinator,
+} from './coordinator.js';
+export {
+  createSyncCoordinator,
+  evaluateCoordinatorCapability,
+  wrapSessionGate,
+} from './coordinator.js';
+
+export type {
+  AppliedTransition,
+  TransitionHistory,
+} from './transitions.js';
+export {
+  DEFAULT_TRANSITION_HISTORY_CAPACITY,
+  createTransitionHistory,
+} from './transitions.js';
+
 export { createRuntimeLifecycle } from './lifecycle.js';

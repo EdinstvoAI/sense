@@ -22,6 +22,7 @@ export type {
 export {
   DEFAULT_DRIFT_THRESHOLDS,
   audioFrameToSessionSeconds,
+  isOutputTimestampValid,
   measureSyncDriftMs,
   presentationSessionSeconds,
   sessionSecondsToAudioFrame,

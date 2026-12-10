@@ -165,6 +165,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
   let nextOperationId = 1;
   let nextClockRevision = 1;
   let nextUpdateSequence = 1;
+  let lastScheduledAudioFrame = 0;
   let activeClockRevision: number | null = null;
 
   let activeOperationId: number | null = null;
@@ -368,6 +369,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
     activeCoordinator = coordinator;
     activeClockRevision = clockRevision;
     nextUpdateSequence = 1;
+    lastScheduledAudioFrame = 0;
 
     const abortLaunch = () => {
       coordinator.close();
@@ -418,6 +420,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       }
       const { frame: anchorFrame, sampleRate } = anchorRes.value;
       const firstAudioFrame = anchorFrame + leadFrames;
+      lastScheduledAudioFrame = firstAudioFrame;
       const sessionClock: SessionClock = Object.freeze({
         revision: clockRevision,
         anchorFrame: firstAudioFrame,
@@ -734,7 +737,9 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
           coordinator.cancelCandidate(sequence);
           return anchorRes;
         }
-        const firstAudioFrame = anchorRes.value.frame + leadFrames;
+        // Гарантируем строгую монотонность целевого аудиокадра даже при двух вызовах в одном 128-сэмпловом кванте.
+        const firstAudioFrame = Math.max(anchorRes.value.frame + leadFrames, lastScheduledAudioFrame + 1);
+        lastScheduledAudioFrame = firstAudioFrame;
         const targetAt = activeClock
           ? audioFrameToSessionSeconds(activeClock, firstAudioFrame)
           : position;

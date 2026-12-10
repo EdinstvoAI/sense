@@ -55,15 +55,40 @@ export function sessionSecondsToAudioFrame(clock: SessionClock, position: Sessio
 }
 
 /**
+ * Проверяет, инициализирован ли getOutputTimestamp() браузера.
+ * В Safari/Chrome сразу после resume() возвращается { contextTime: 0, performanceTime: 0 } —
+ * такой снимок нельзя использовать для экстраполяции, иначе графика прыгнет вперёд.
+ */
+export function isOutputTimestampValid(sample: OutputTimestampSample): boolean {
+  if (
+    !Number.isFinite(sample.contextTime)
+    || !Number.isFinite(sample.performanceTimeMs)
+    || !Number.isFinite(sample.nowMs)
+    || !Number.isFinite(sample.anchorContextTime)
+  ) {
+    return false;
+  }
+  if ((sample.source ?? 'output-timestamp') === 'output-timestamp') {
+    return sample.performanceTimeMs > 0 && sample.contextTime > 0;
+  }
+  return sample.performanceTimeMs >= 0 && sample.contextTime >= 0;
+}
+
+/**
  * Вычисляет позицию сессии для графического кадра на основе getOutputTimestamp()
  * (или fallback currentTime с компенсацией outputLatency) и монотонных часов хоста.
- * Исключает двойную компенсацию задержки и откаты ниже lastPosition внутри ревизии.
+ * Исключает двойную компенсацию задержки, скачок при неинициализированном timestamp (0, 0)
+ * и откаты ниже lastPosition внутри ревизии (включая скачок outputLatency при смене устройства/Bluetooth).
  */
 export function presentationSessionSeconds(
   clock: SessionClock,
   sample: OutputTimestampSample,
   lastPosition: SessionSeconds = clock.anchorPosition,
 ): SessionSeconds {
+  const floorPos = Math.max(clock.anchorPosition, Number.isFinite(lastPosition) ? lastPosition : clock.anchorPosition);
+  if (!isOutputTimestampValid(sample)) {
+    return floorPos;
+  }
   const {
     source = 'output-timestamp',
     contextTime,
@@ -72,23 +97,14 @@ export function presentationSessionSeconds(
     anchorContextTime,
     outputLatencySec = 0,
   } = sample;
-  if (
-    !Number.isFinite(contextTime)
-    || !Number.isFinite(performanceTimeMs)
-    || !Number.isFinite(nowMs)
-    || !Number.isFinite(anchorContextTime)
-  ) {
-    return Math.max(clock.anchorPosition, lastPosition);
-  }
-  // getOutputTimestamp().contextTime уже отражает физический выход; outputLatency вычитается только для currentTime.
+  // getOutputTimestamp().contextTime уже отражает физический выход; outputLatency вычитается только для currentTime (кламп [0, 1] с).
   const latencyCompensation = source === 'current-time' && Number.isFinite(outputLatencySec) && outputLatencySec > 0
-    ? outputLatencySec
+    ? Math.min(1, outputLatencySec)
     : 0;
   // Ограничиваем экстраполяцию между timestamp и текущим кадром (макс. 250 мс) против скачков при пробуждении вкладки.
   const clampedExtrapolationSec = Math.max(-0.05, Math.min(0.25, (nowMs - performanceTimeMs) / 1000));
   const estimatedAudioSec = contextTime + clampedExtrapolationSec - latencyCompensation;
   const sessionSec = clock.anchorPosition + (estimatedAudioSec - anchorContextTime);
-  const floorPos = Math.max(clock.anchorPosition, Number.isFinite(lastPosition) ? lastPosition : clock.anchorPosition);
   return sessionSec > floorPos ? sessionSec : floorPos;
 }
 

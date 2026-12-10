@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const {
   DEFAULT_DRIFT_THRESHOLDS,
   audioFrameToSessionSeconds,
+  isOutputTimestampValid,
   measureSyncDriftMs,
   presentationSessionSeconds,
   sessionSecondsToAudioFrame,
@@ -436,4 +437,75 @@ test('Регрессии ревью #6: нет двойной компенсац
   // Runtime должен синхронизировать историю с фактически применённым в звуке переходом.
   assert.deepEqual(await racePromise, { ok: true, value: undefined });
   assert.equal(runtimeRace.transitionHistorySize(), 2);
+});
+
+test('Регрессии синхронизации: нулевой getOutputTimestamp (0,0), два update в одном аудиокванте и скачок Bluetooth latency', async () => {
+  const clockMeta = { revision: 1, anchorFrame: 512, anchorPosition: 0, sampleRate: 48000 };
+
+  // 1. В Safari/Chrome сразу после resume() getOutputTimestamp возвращает { contextTime: 0, performanceTime: 0 }.
+  // Графика НЕ должна прыгать вперёд на +250 мс.
+  const zeroSample = {
+    source: 'output-timestamp',
+    contextTime: 0,
+    performanceTimeMs: 0,
+    nowMs: 50000,
+    anchorContextTime: 0,
+  };
+  assert.equal(isOutputTimestampValid(zeroSample), false);
+  assert.equal(presentationSessionSeconds(clockMeta, zeroSample, 0), 0);
+
+  // 2. Скачок outputLatency (подключение Bluetooth-наушников: 12 мс -> 180 мс) не откатывает графику назад.
+  const posBeforeBt = presentationSessionSeconds(clockMeta, {
+    source: 'current-time',
+    contextTime: 10.012,
+    performanceTimeMs: 5000,
+    nowMs: 5000,
+    anchorContextTime: 0,
+    outputLatencySec: 0.012,
+  }, 0);
+  assert.ok(Math.abs(posBeforeBt - 10.0) < 1e-9);
+
+  const posAfterBt = presentationSessionSeconds(clockMeta, {
+    source: 'current-time',
+    contextTime: 10.020,
+    performanceTimeMs: 5008,
+    nowMs: 5008,
+    anchorContextTime: 0,
+    outputLatencySec: 0.180,
+  }, posBeforeBt);
+  assert.equal(posAfterBt, posBeforeBt, 'При росте outputLatency позиция не должна откатываться назад');
+
+  // Аномально огромный outputLatencySec (например, 999 с) клампится до 1 с.
+  const posClamped = presentationSessionSeconds(clockMeta, {
+    source: 'current-time',
+    contextTime: 15.0,
+    performanceTimeMs: 10000,
+    nowMs: 10000,
+    anchorContextTime: 0,
+    outputLatencySec: 999,
+  }, 0);
+  assert.equal(posClamped, 14.0);
+
+  // 3. Два быстрых updateParameters в одном 128-сэмпловом аудиокванте получают строго возрастающие firstAudioFrame.
+  const clock = createFakeClock();
+  const frames = [];
+  const backends = createBackends({
+    onGraphicsStage(update, ctx) {
+      frames.push(update.firstAudioFrame);
+      return { ok: true, value: { output: 'graphics', scope: ctx.scope, sequence: update.sequence, firstAudioFrame: update.firstAudioFrame } };
+    },
+  });
+  const runtime = createRuntimeLifecycle({
+    registry: createRegistry(),
+    graphics: backends.graphics,
+    audio: backends.audio,
+    clock,
+  });
+  await runtime.prepare(createScene(0.2));
+  await runtime.start();
+  // Не продвигаем frame между двумя вызовами updateParameters (один и тот же аудиоквант!).
+  assert.deepEqual(await runtime.updateParameters(createParams(0.5)), { ok: true, value: undefined });
+  assert.deepEqual(await runtime.updateParameters(createParams(0.9)), { ok: true, value: undefined });
+  assert.equal(frames.length, 2);
+  assert.ok(frames[1] > frames[0], `Второй firstAudioFrame (${frames[1]}) должен быть строго больше первого (${frames[0]})`);
 });

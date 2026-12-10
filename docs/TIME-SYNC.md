@@ -5,7 +5,7 @@
 ## Единая временная шкала и компенсация задержек
 
 - **Источник времени:** опорная пара ревизии `SessionClock = { revision, anchorFrame, anchorPosition, sampleRate }`. Координата сессии вычисляется напрямую из аудиокадров (`audioFrameToSessionSeconds`), никогда не накапливает `deltaTime` кадров и не зависит от FPS.
-- **Графическая презентация (`presentationSessionSeconds`):** вычисляет позицию сессии по `AudioContext.getOutputTimestamp()` (`contextTime`, `performanceTimeMs`), текущим монотонным часам кадра (`nowMs`) и задержке физического вывода (`outputLatencySec = baseLatency + outputLatency`). Экстраполяция ограничена интервалом `[-50 мс, +250 мс]` против скачков после пробуждения вкладки; внутри ревизии гарантируется монотонность (`sessionSec >= lastPosition`).
+- **Графическая презентация (`presentationSessionSeconds`):** вычисляет позицию сессии по `AudioContext.getOutputTimestamp()` (`source: 'output-timestamp'`, где `contextTime` уже отражает физический выход и `outputLatency` не вычитается повторно) либо по fallback `audioContext.currentTime` (`source: 'current-time'` с вычитанием `outputLatencySec = baseLatency + outputLatency`). Экстраполяция ограничена интервалом `[-50 мс, +250 мс]` против скачков после пробуждения вкладки; внутри ревизии гарантируется монотонность (`sessionSec >= lastPosition`).
 - **Допустимые пределы рассогласования (`DEFAULT_DRIFT_THRESHOLDS`):**
   - Целевой предел: `targetMaxDriftMs = 16.67 мс` (1 кадр при 60 fps).
   - Критический порог диагностики: `criticalDriftMs = 40 мс`.

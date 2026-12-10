@@ -154,9 +154,10 @@ test('30-минутная шкала времени (1800 с): ноль нако
     const audioPos = audioFrameToSessionSeconds(clock, audioFrame);
     assert.ok(Math.abs(audioPos - trueSessionSec) < 0.0001);
 
-    // Графика считывает getOutputTimestamp() с лагом 4 мс и компенсирует outputLatencySec.
+    // Графика считывает getOutputTimestamp() с лагом 4 мс (contextTime уже учитывает физическую задержку вывода).
     const graphicsPos = presentationSessionSeconds(clock, {
-      contextTime: 10 + trueSessionSec + outputLatencySec - 0.004,
+      source: 'output-timestamp',
+      contextTime: 10 + trueSessionSec - 0.004,
       performanceTimeMs: 1000 + trueSessionSec * 1000 - 4,
       nowMs: 1000 + trueSessionSec * 1000,
       anchorContextTime: 10,
@@ -349,4 +350,90 @@ test('Переносимый координатор: диагностика во
   backends.stats.reportGraphics({ output: 'graphics', scope: backends.stats.lastScope, type: 'parameters-recorded', sequence: 3 });
   assert.equal(runtime.transitionHistorySize(), 1);
   assert.equal(readGateState(backends.stats.lastGate).applied, 3);
+});
+
+test('Регрессии ревью #6: нет двойной компенсации outputLatency, update после pause/resume, валидация at и гонка таймаута', async () => {
+  // 1. Нет двойной компенсации outputLatency в режиме output-timestamp vs fallback current-time.
+  const clockMeta = { revision: 1, anchorFrame: 0, anchorPosition: 0, sampleRate: 48000 };
+  const fromTimestamp = presentationSessionSeconds(clockMeta, {
+    source: 'output-timestamp',
+    contextTime: 5.0,
+    performanceTimeMs: 1000,
+    nowMs: 1000,
+    anchorContextTime: 0,
+    outputLatencySec: 0.03,
+  }, 0);
+  assert.equal(fromTimestamp, 5.0);
+
+  const fromCurrentTime = presentationSessionSeconds(clockMeta, {
+    source: 'current-time',
+    contextTime: 5.03,
+    performanceTimeMs: 1000,
+    nowMs: 1000,
+    anchorContextTime: 0,
+    outputLatencySec: 0.03,
+  }, 0);
+  assert.ok(Math.abs(fromCurrentTime - 5.0) < 1e-12);
+
+  // 2. TransitionHistory отклоняет немонотонный at и отрицательную/неконечную duration.
+  const hist = createTransitionHistory(4);
+  hist.initialize(createParams(0.2), 10);
+  assert.equal(hist.recordApplied(1, { at: 9.5, duration: 0.5, from: createParams(0.2), to: createParams(0.6) }).ok, false);
+  assert.equal(hist.recordApplied(1, { at: 10.5, duration: -1, from: createParams(0.2), to: createParams(0.6) }).ok, false);
+  assert.equal(hist.recordApplied(1, { at: Number.NaN, duration: 0.5, from: createParams(0.2), to: createParams(0.6) }).ok, false);
+
+  // 3. Обновление параметров после pause -> resume (новая ревизия с sequence=1) работает и сохраняет траекторию.
+  const clock = createFakeClock();
+  const stagedUpdates = [];
+  const backends = createBackends({
+    onGraphicsStage(update, ctx) {
+      stagedUpdates.push(update);
+      return { ok: true, value: { output: 'graphics', scope: ctx.scope, sequence: update.sequence, firstAudioFrame: update.firstAudioFrame } };
+    },
+  });
+  const runtime = createRuntimeLifecycle({
+    registry: createRegistry(),
+    graphics: backends.graphics,
+    audio: backends.audio,
+    clock,
+  });
+  await runtime.prepare(createScene(0.2));
+  await runtime.start();
+  backends.advanceFrames(48000); // ~1 с
+  assert.deepEqual(await runtime.updateParameters(createParams(0.8)), { ok: true, value: undefined });
+  // transition.at должен учитывать leadFrames (512 / 48000), т.е. совпадать с firstAudioFrame.
+  const firstAt = stagedUpdates[0].transition.at;
+  assert.ok(firstAt > 0.99, `transition.at должен соответствовать firstAudioFrame, получено ${firstAt}`);
+
+  // Пауза в середине перехода и возобновление.
+  backends.advanceFrames(16800); // +0.35 с (половина duration 0.7 с)
+  assert.deepEqual(await runtime.pause(), { ok: true, value: undefined });
+  assert.deepEqual(await runtime.resume(), { ok: true, value: undefined });
+  // В новой ревизии sequence снова 1, и updateParameters должен пройти без invalid-state.
+  assert.deepEqual(await runtime.updateParameters(createParams(0.3)), { ok: true, value: undefined });
+  assert.equal(runtime.transitionHistorySize(), 2);
+
+  // 4. Гонка таймаута awaitUpdateDecision: AudioWorklet успел применить кандидата до истечения дедлайна.
+  const clockRace = createFakeClock();
+  const backendsRace = createBackends();
+  const neverResolve = createDeferred();
+  const runtimeRace = createRuntimeLifecycle({
+    registry: createRegistry(),
+    graphics: backendsRace.graphics,
+    audio: backendsRace.audio,
+    clock: clockRace,
+    timeouts: { updateMs: 100 },
+    awaitUpdateDecision(coord, seq) {
+      coord.applyCandidate(seq); // AudioWorklet уже применил кандидата
+      return neverResolve.promise;
+    },
+  });
+  await runtimeRace.prepare(createScene(0.2));
+  await runtimeRace.start();
+  const racePromise = runtimeRace.updateParameters(createParams(0.75));
+  await new Promise((r) => setImmediate(r));
+  clockRace.advance(100);
+  // Runtime должен синхронизировать историю с фактически применённым в звуке переходом.
+  assert.deepEqual(await racePromise, { ok: true, value: undefined });
+  assert.equal(runtimeRace.transitionHistorySize(), 2);
 });

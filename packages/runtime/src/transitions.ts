@@ -75,11 +75,15 @@ export function createTransitionHistory(capacity = DEFAULT_TRANSITION_HISTORY_CA
     },
 
     recordApplied(sequence: number, transition: ParameterTransition): Result<void, EngineError> {
-      if (!Number.isSafeInteger(sequence) || sequence < 1) {
+      if (
+        !Number.isSafeInteger(sequence) || sequence < 1
+        || !Number.isFinite(transition.at) || transition.at < 0
+        || !Number.isFinite(transition.duration) || transition.duration < 0
+      ) {
         return { ok: false, error: { code: 'invalid-state' } };
       }
       const last = entries.length > 0 ? entries[entries.length - 1] : null;
-      if (last && sequence <= last.sequence) {
+      if (last && (sequence <= last.sequence || transition.at < last.transition.at)) {
         return { ok: false, error: { code: 'invalid-state' } };
       }
       if (entries.length >= safeCapacity) {

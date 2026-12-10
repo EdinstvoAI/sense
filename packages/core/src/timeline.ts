@@ -1,15 +1,19 @@
 import type { SessionClock, SessionSeconds } from './lifecycle.js';
 
+export type AudioTimestampSource = 'output-timestamp' | 'current-time';
+
 export interface OutputTimestampSample {
-  /** Текущая позиция аудиоконтекста в секундах (из getOutputTimestamp().contextTime). */
+  /** Источник аудиовремени: 'output-timestamp' (уже учитывает outputLatency) или fallback 'current-time'. */
+  readonly source?: AudioTimestampSource;
+  /** Позиция аудиоконтекста в секундах (из getOutputTimestamp().contextTime или audioContext.currentTime). */
   readonly contextTime: number;
-  /** Отметка монотонных часов хоста в мс, соответствующая contextTime (getOutputTimestamp().performanceTime). */
+  /** Отметка монотонных часов хоста в мс, соответствующая contextTime. */
   readonly performanceTimeMs: number;
   /** Текущее время монотонных часов хоста в момент кадра (performance.now()). */
   readonly nowMs: number;
   /** Опорное время аудиоконтекста (в секундах), соответствующее clock.anchorFrame. */
   readonly anchorContextTime: number;
-  /** Задержка физического вывода аудио в секундах (baseLatency + outputLatency, >= 0). */
+  /** Задержка физического вывода аудио в секундах (вычитается только в fallback-режиме 'current-time'). */
   readonly outputLatencySec?: number;
 }
 
@@ -52,15 +56,22 @@ export function sessionSecondsToAudioFrame(clock: SessionClock, position: Sessio
 
 /**
  * Вычисляет позицию сессии для графического кадра на основе getOutputTimestamp()
- * и монотонных часов хоста с компенсацией задержки аудиовывода (outputLatency).
- * Никогда не откатывается ниже предыдущей подтверждённой позиции (lastPosition) внутри ревизии.
+ * (или fallback currentTime с компенсацией outputLatency) и монотонных часов хоста.
+ * Исключает двойную компенсацию задержки и откаты ниже lastPosition внутри ревизии.
  */
 export function presentationSessionSeconds(
   clock: SessionClock,
   sample: OutputTimestampSample,
   lastPosition: SessionSeconds = clock.anchorPosition,
 ): SessionSeconds {
-  const { contextTime, performanceTimeMs, nowMs, anchorContextTime, outputLatencySec = 0 } = sample;
+  const {
+    source = 'output-timestamp',
+    contextTime,
+    performanceTimeMs,
+    nowMs,
+    anchorContextTime,
+    outputLatencySec = 0,
+  } = sample;
   if (
     !Number.isFinite(contextTime)
     || !Number.isFinite(performanceTimeMs)
@@ -69,10 +80,13 @@ export function presentationSessionSeconds(
   ) {
     return Math.max(clock.anchorPosition, lastPosition);
   }
-  const safeLatency = Number.isFinite(outputLatencySec) && outputLatencySec > 0 ? outputLatencySec : 0;
+  // getOutputTimestamp().contextTime уже отражает физический выход; outputLatency вычитается только для currentTime.
+  const latencyCompensation = source === 'current-time' && Number.isFinite(outputLatencySec) && outputLatencySec > 0
+    ? outputLatencySec
+    : 0;
   // Ограничиваем экстраполяцию между timestamp и текущим кадром (макс. 250 мс) против скачков при пробуждении вкладки.
   const clampedExtrapolationSec = Math.max(-0.05, Math.min(0.25, (nowMs - performanceTimeMs) / 1000));
-  const estimatedAudioSec = contextTime + clampedExtrapolationSec - safeLatency;
+  const estimatedAudioSec = contextTime + clampedExtrapolationSec - latencyCompensation;
   const sessionSec = clock.anchorPosition + (estimatedAudioSec - anchorContextTime);
   const floorPos = Math.max(clock.anchorPosition, Number.isFinite(lastPosition) ? lastPosition : clock.anchorPosition);
   return sessionSec > floorPos ? sessionSec : floorPos;

@@ -15,6 +15,7 @@ export {
 } from './lifecycle.js';
 
 export type {
+  AudioTimestampSource,
   DriftThresholds,
   OutputTimestampSample,
 } from './timeline.js';

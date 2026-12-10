@@ -1,4 +1,5 @@
 import {
+  audioFrameToSessionSeconds,
   canRunCommandInState,
   invalidInput,
   readOwnFields,
@@ -504,8 +505,13 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         return { ok: false, error: { code: 'cancelled' } };
       }
 
-      if (history.size() === 0 && currentParameters) {
-        history.initialize(currentParameters, position);
+      if (currentParameters) {
+        const snapshotAtResume = {} as MutableParameters;
+        const resumedParams = history.sampleAt(position, snapshotAtResume)
+          ? Object.freeze(snapshotAtResume)
+          : currentParameters;
+        currentParameters = resumedParams;
+        history.initialize(resumedParams, position);
       }
       setState('running');
       return { ok: true, value: undefined };
@@ -729,12 +735,15 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
           return anchorRes;
         }
         const firstAudioFrame = anchorRes.value.frame + leadFrames;
-        const fromAtPosition = {} as MutableParameters;
-        const transitionFrom = history.sampleAt(position, fromAtPosition)
-          ? Object.freeze(fromAtPosition)
+        const targetAt = activeClock
+          ? audioFrameToSessionSeconds(activeClock, firstAudioFrame)
+          : position;
+        const fromAtTarget = {} as MutableParameters;
+        const transitionFrom = history.sampleAt(targetAt, fromAtTarget)
+          ? Object.freeze(fromAtTarget)
           : currentParameters;
         const transition = Object.freeze({
-          at: position,
+          at: targetAt,
           duration: 0.7,
           from: transitionFrom,
           to: checked.value,
@@ -792,6 +801,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         }
 
         const decisionCtx = createContext(opGeneration, clockRev, timeouts.updateMs, controller.signal);
+        let decisionError: EngineError | null = null;
         if (options.awaitUpdateDecision) {
           const decisionRes = await raceWithBudget(
             options.awaitUpdateDecision(coordinator, sequence, decisionCtx),
@@ -801,16 +811,22 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
           );
           if (!decisionRes.ok) {
             coordinator.cancelCandidate(sequence);
-            return decisionRes;
+            decisionError = decisionRes.error;
           }
         } else {
           coordinator.applyCandidate(sequence);
         }
 
         const gateState = coordinator.read();
-        if (opGeneration !== generation || gateState.applied !== sequence) {
+        if (opGeneration !== generation) {
           coordinator.cancelCandidate(sequence);
           return { ok: false, error: { code: 'cancelled' } };
+        }
+        // Если AudioWorklet успел атомарно применить кандидата до отмены/таймаута,
+        // синхронизируем историю с фактическим состоянием звука.
+        if (gateState.applied !== sequence) {
+          coordinator.cancelCandidate(sequence);
+          return { ok: false, error: decisionError ?? { code: 'cancelled' } };
         }
 
         const recorded = history.recordApplied(sequence, transition);

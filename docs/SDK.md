@@ -30,10 +30,10 @@
      - `maxStringLength = 128` — ограничение длины строковых значений.
      - `minPrepareIntervalMs = 50` — базовый минимальный интервал между вызовами `prepare()`.
    - **Динамические (`LoadAssessment.effectiveLimits`, подстраиваются под текущую нагрузку):**
-     - `nominal`: `minPrepareIntervalMs = base × 1`, `minUpdateIntervalMs = 0 мс`, масштаб бюджетов `operationTimeoutScale = 1.0`.
-     - `degraded`: `minPrepareIntervalMs = base × 2`, `minUpdateIntervalMs = 50 мс`, `operationTimeoutScale = 1.5`.
-     - `overloaded`: `minPrepareIntervalMs = base × 4`, `minUpdateIntervalMs = 120 мс`, `operationTimeoutScale = 2.0`.
-     - Временные бюджеты `prepareMs`, `startupMs`, `pauseMs`, `updateMs` передаются в `Runtime` динамически через `resolveTimeouts` (с жёстким верхним потолком безопасности), чтобы под нагрузкой атомарные ячейки `SessionGate` / `SyncCoordinator` не закрывались по ложному таймауту раньше получения ACK. Бюджеты `stopMs` и `disposeMs` остаются фиксированными для быстрой предсказуемой остановки.
+     - `nominal`: `minPrepareIntervalMs = base × 1`, `minUpdateIntervalMs = 0 мс`, масштаб бюджетов `operationTimeoutScale = 1.0`, атомарный шаг `updateMs = 500 мс` + до 1 продления `+500 мс` (итого до `1000 мс`).
+     - `degraded`: `minPrepareIntervalMs = base × 2`, `minUpdateIntervalMs = 50 мс`, `operationTimeoutScale = 1.5`, атомарный шаг `500 мс` + до 1 продления `+500 мс`.
+     - `overloaded`: `minPrepareIntervalMs = base × 4`, `minUpdateIntervalMs = 120 мс`, `operationTimeoutScale = 2.0`, атомарный шаг `500 мс` + до 2 продлений `+500 мс` (итого до `1500 мс`).
+     - При раннем завершении атомарной операции таймер и ячейка `SessionGate` / `SyncCoordinator` освобождаются немедленно. Если за `500 мс` операция ещё не завершена, вместо немедленной отмены вхолостую выдаётся ограниченное продление `+500 мс`. Бюджеты `stopMs` и `disposeMs` остаются фиксированными без продлений.
 2. **Единый источник истины по состояниям:**
    - Публичный SDK не дублирует конечный автомат: допустимость команд проверяется через `canRunCommandInState` из `packages/core`, а внутренняя подписка на `runtime.subscribe` реактивно отменяет отложенные `updateParameters` и таймеры троттлинга при любом несовместимом переходе (включая аппаратные прерывания из WebGL/AudioWorklet).
 2. **Защита от Prototype Pollution и скрытых побочных эффектов:**

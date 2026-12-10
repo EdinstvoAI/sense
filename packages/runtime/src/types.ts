@@ -131,6 +131,8 @@ export interface RuntimeOptions {
   readonly audio: AudioBackend;
   readonly clock: RuntimeClock;
   readonly timeouts?: RuntimeTimeouts;
+  /** Динамический резолвер временных бюджетов операций (например, подстраиваемый под нагрузку). */
+  readonly resolveTimeouts?: () => RuntimeTimeouts;
   readonly leadFrames?: number;
   readonly transitionHistoryCapacity?: number;
   readonly maxEventChainDepth?: number;

@@ -6,11 +6,13 @@ export {
 } from './limits.js';
 
 export type {
+  EffectiveOperationalLimits,
   LoadAssessment,
   LoadDiagnostics,
   LoadDiagnosticsOptions,
   LoadStatus,
   QualityLevel,
+  QualityPreference,
 } from './diagnostics.js';
 export { createLoadDiagnostics } from './diagnostics.js';
 
@@ -21,7 +23,6 @@ export type {
   EngineState,
   PublicEngine,
   PublicEngineOptions,
-  QualityPreference,
   SessionSeconds,
 } from './sdk.js';
 export {

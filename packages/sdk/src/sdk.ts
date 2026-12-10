@@ -1,4 +1,4 @@
-import { invalidInput } from '../../core/src/index.js';
+import { canRunCommandInState, invalidInput } from '../../core/src/index.js';
 import type { EngineError, EngineState, Result, SessionSeconds } from '../../core/src/index.js';
 import { validateSemanticParameters } from '../../parameters/src/index.js';
 import type { SemanticParameters } from '../../parameters/src/index.js';
@@ -14,10 +14,15 @@ import type {
   SessionGate,
 } from '../../runtime/src/index.js';
 import { createLoadDiagnostics } from './diagnostics.js';
-import type { LoadAssessment, LoadDiagnosticsOptions } from './diagnostics.js';
+import type {
+  EffectiveOperationalLimits,
+  LoadAssessment,
+  LoadDiagnosticsOptions,
+  QualityPreference,
+} from './diagnostics.js';
 import { SDK_LIMITS, isPlainRecord, normalizeUntrustedRecord } from './limits.js';
 
-export type QualityPreference = 'adaptive' | 'low' | 'high';
+export type { EffectiveOperationalLimits, QualityPreference };
 
 export interface PublicEngineOptions {
   readonly quality?: QualityPreference;
@@ -179,19 +184,28 @@ interface PendingCoalescedUpdate {
 
 /**
  * Создаёт защищённый экземпляр публичного SDK Sense Engine:
- * - валидирует технические настройки и соблюдает лимит активных экземпляров,
+ * - валидирует технические настройки и соблюдает жёсткий лимит активных экземпляров,
  * - нормализует и глубоко копирует недоверенный вход (включая cross-realm) до первого await,
- * - объединяет (coalescing) частые updateParameters и ограничивает частоту prepare,
- * - предоставляет косвенную диагностику нагрузки с гистерезисом.
+ * - опирается на единую таблицу состояний canRunCommandInState из core и реактивно
+ *   отменяет отложенные обновления при любом несовместимом переходе Runtime,
+ * - динамически подстраивает операционные лимиты (rate-limit, coalescing-интервал и
+ *   временные бюджеты атомарных операций) под текущую нагрузку LoadDiagnostics.
  */
 export function createPublicEngine(inputOptions: PublicEngineOptions): Result<PublicEngine, EngineError> {
   const checked = validateTechnicalOptions(inputOptions);
   if (!checked.ok) return checked;
 
-  const { options, maxInstances, minPrepareIntervalMs } = checked.value;
+  const { options, quality, maxInstances, minPrepareIntervalMs } = checked.value;
   if (activeInstancesCount >= maxInstances) {
     return { ok: false, error: { code: 'capacity-exceeded' } };
   }
+
+  const diagnostics = createLoadDiagnostics({
+    ...options.diagnostics,
+    qualityPreference: options.diagnostics?.qualityPreference ?? quality,
+    baseMinPrepareIntervalMs: minPrepareIntervalMs,
+    baseTimeouts: options.timeouts,
+  });
 
   const runtime = createRuntimeLifecycle({
     registry: options.registry,
@@ -199,18 +213,20 @@ export function createPublicEngine(inputOptions: PublicEngineOptions): Result<Pu
     audio: options.audio,
     clock: options.clock,
     timeouts: options.timeouts,
+    resolveTimeouts: () => diagnostics.assessment().effectiveLimits.timeouts,
     maxEventChainDepth: options.maxEventChainDepth,
     onListenerError: options.onListenerError,
     onRecursionLimit: options.onRecursionLimit,
     createGate: options.createGate,
   });
-  const diagnostics = createLoadDiagnostics(options.diagnostics);
 
   activeInstancesCount += 1;
   let slotReleased = false;
   let lastPrepareAtMs = Number.NEGATIVE_INFINITY;
+  let lastUpdateAtMs = Number.NEGATIVE_INFINITY;
   let updateInFlight = false;
   let pendingUpdate: PendingCoalescedUpdate | null = null;
+  let throttleTimerId: number | null = null;
 
   function releaseInstanceSlot(): void {
     if (slotReleased) return;
@@ -218,35 +234,82 @@ export function createPublicEngine(inputOptions: PublicEngineOptions): Result<Pu
     activeInstancesCount = Math.max(0, activeInstancesCount - 1);
   }
 
+  function clearThrottleTimer(): void {
+    if (throttleTimerId === null) return;
+    options.clock.clearTimeout(throttleTimerId);
+    throttleTimerId = null;
+  }
+
   function cancelPendingUpdate(): void {
+    clearThrottleTimer();
     if (!pendingUpdate) return;
     const dropped = pendingUpdate;
     pendingUpdate = null;
     dropped.resolve({ ok: false, error: { code: 'cancelled' } });
   }
 
+  // Единая реактивная синхронизация очереди обновлений с конечным автоматом Runtime:
+  // при любом переходе в состояние, где updateParameters запрещён (включая прерывание из WebGL/AudioWorklet),
+  // отложенное обновление немедленно отменяется.
+  const unsubscribeStateGuard = runtime.subscribe((event) => {
+    if (event.type !== 'state') return;
+    if (!canRunCommandInState(event.snapshot.state, 'updateParameters')) {
+      cancelPendingUpdate();
+    }
+  });
+
+  function scheduleFlushOrPump(): void {
+    if (updateInFlight || !pendingUpdate || throttleTimerId !== null) return;
+    const currentState = runtime.snapshot().state;
+    if (!canRunCommandInState(currentState, 'updateParameters')) {
+      cancelPendingUpdate();
+      return;
+    }
+
+    const minUpdateInterval = diagnostics.assessment().effectiveLimits.minUpdateIntervalMs;
+    const now = options.clock.now();
+    const elapsed = Number.isFinite(now) ? now - lastUpdateAtMs : Number.POSITIVE_INFINITY;
+    const waitMs = minUpdateInterval > 0 && elapsed < minUpdateInterval
+      ? Math.max(1, minUpdateInterval - elapsed)
+      : 0;
+
+    if (waitMs > 0) {
+      throttleTimerId = options.clock.setTimeout(() => {
+        throttleTimerId = null;
+        scheduleFlushOrPump();
+      }, waitMs);
+      return;
+    }
+
+    const next = pendingUpdate;
+    pendingUpdate = null;
+    void pumpUpdate(next.parameters).then(
+      next.resolve,
+      () => next.resolve({ ok: false, error: { code: 'cancelled' } }),
+    );
+  }
+
   function pumpUpdate(parameters: SemanticParameters): Promise<Result<void, EngineError>> {
     updateInFlight = true;
+    const now = options.clock.now();
+    if (Number.isFinite(now)) {
+      lastUpdateAtMs = now;
+    }
     return runtime.updateParameters(parameters).finally(() => {
       updateInFlight = false;
-      const next = pendingUpdate;
-      if (!next) return;
-      pendingUpdate = null;
-      void pumpUpdate(next.parameters).then(
-        next.resolve,
-        () => next.resolve({ ok: false, error: { code: 'cancelled' } }),
-      );
+      scheduleFlushOrPump();
     });
   }
 
   const engine: PublicEngine = Object.freeze({
     prepare(input?: unknown): Promise<Result<void, EngineError>> {
       cancelPendingUpdate();
-      if (runtime.snapshot().state === 'disposed') {
+      if (!canRunCommandInState(runtime.snapshot().state, 'prepare')) {
         return runtime.prepare(undefined);
       }
       const now = options.clock.now();
-      if (!Number.isFinite(now) || now - lastPrepareAtMs < minPrepareIntervalMs) {
+      const effectivePrepareInterval = diagnostics.assessment().effectiveLimits.minPrepareIntervalMs;
+      if (!Number.isFinite(now) || now - lastPrepareAtMs < effectivePrepareInterval) {
         return Promise.resolve({ ok: false, error: { code: 'capacity-exceeded' } });
       }
       if (input !== undefined) {
@@ -264,7 +327,6 @@ export function createPublicEngine(inputOptions: PublicEngineOptions): Result<Pu
     },
 
     pause() {
-      cancelPendingUpdate();
       return runtime.pause();
     },
 
@@ -281,13 +343,14 @@ export function createPublicEngine(inputOptions: PublicEngineOptions): Result<Pu
     dispose() {
       cancelPendingUpdate();
       diagnostics.reset();
+      unsubscribeStateGuard();
       return runtime.dispose().finally(() => {
         releaseInstanceSlot();
       });
     },
 
     updateParameters(input: unknown): Promise<Result<void, EngineError>> {
-      if (runtime.snapshot().state === 'disposed') {
+      if (!canRunCommandInState(runtime.snapshot().state, 'updateParameters')) {
         return Promise.resolve({ ok: false, error: { code: 'invalid-state' } });
       }
       // Синхронно нормализуем и валидируем вход до постановки в очередь / coalescing.
@@ -296,21 +359,23 @@ export function createPublicEngine(inputOptions: PublicEngineOptions): Result<Pu
       const validated = validateSemanticParameters(normalized.value);
       if (!validated.ok) return Promise.resolve(validated);
 
-      if (runtime.snapshot().state !== 'running') {
-        return runtime.updateParameters(validated.value);
-      }
-      if (!updateInFlight) {
+      const minUpdateInterval = diagnostics.assessment().effectiveLimits.minUpdateIntervalMs;
+      const now = options.clock.now();
+      const elapsed = Number.isFinite(now) ? now - lastUpdateAtMs : Number.POSITIVE_INFINITY;
+      const mustThrottle = minUpdateInterval > 0 && elapsed < minUpdateInterval;
+
+      if (!updateInFlight && !mustThrottle && throttleTimerId === null) {
         return pumpUpdate(validated.value);
       }
       // Объединение (coalescing): предыдущий ожидающий запрос отменяется, остаётся последний.
       cancelPendingUpdate();
       return new Promise((resolve) => {
         pendingUpdate = { parameters: validated.value, resolve };
+        scheduleFlushOrPump();
       });
     },
 
     handleHostInterruption(source?: 'host' | 'graphics' | 'audio') {
-      cancelPendingUpdate();
       runtime.handleHostInterruption(source);
     },
 

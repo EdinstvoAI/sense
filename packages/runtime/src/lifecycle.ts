@@ -133,13 +133,27 @@ function isMatchingScope(actual: OperationScope, expected: OperationScope): bool
 
 export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycle {
   const { registry, graphics: graphicsBackend, audio: audioBackend, clock } = options;
-  const timeouts = {
+  const baseTimeouts = {
     prepareMs: options.timeouts?.prepareMs ?? DEFAULT_TIMEOUTS.prepareMs,
     startupMs: options.timeouts?.startupMs ?? DEFAULT_TIMEOUTS.startupMs,
     pauseMs: options.timeouts?.pauseMs ?? DEFAULT_TIMEOUTS.pauseMs,
     updateMs: options.timeouts?.updateMs ?? DEFAULT_TIMEOUTS.updateMs,
     stopMs: options.timeouts?.stopMs ?? DEFAULT_TIMEOUTS.stopMs,
     disposeMs: options.timeouts?.disposeMs ?? DEFAULT_TIMEOUTS.disposeMs,
+  };
+  function readTimeout(key: keyof typeof DEFAULT_TIMEOUTS): number {
+    const resolved = options.resolveTimeouts?.()?.[key];
+    return typeof resolved === 'number' && Number.isFinite(resolved) && resolved > 0
+      ? resolved
+      : baseTimeouts[key];
+  }
+  const timeouts = {
+    get prepareMs() { return readTimeout('prepareMs'); },
+    get startupMs() { return readTimeout('startupMs'); },
+    get pauseMs() { return readTimeout('pauseMs'); },
+    get updateMs() { return readTimeout('updateMs'); },
+    get stopMs() { return readTimeout('stopMs'); },
+    get disposeMs() { return readTimeout('disposeMs'); },
   };
   const leadFrames = options.leadFrames ?? DEFAULT_LEAD_FRAMES;
   const makeGate = options.createGate ?? createSessionGate;

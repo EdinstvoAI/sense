@@ -1,5 +1,16 @@
+import type { RuntimeTimeouts } from '../../runtime/src/index.js';
+import { SDK_LIMITS } from './limits.js';
+
 export type QualityLevel = 'low' | 'high';
+export type QualityPreference = 'adaptive' | 'low' | 'high';
 export type LoadStatus = 'nominal' | 'degraded' | 'overloaded';
+
+export interface EffectiveOperationalLimits {
+  readonly minPrepareIntervalMs: number;
+  readonly minUpdateIntervalMs: number;
+  readonly operationTimeoutScale: number;
+  readonly timeouts: Readonly<Required<RuntimeTimeouts>>;
+}
 
 export interface LoadAssessment {
   readonly status: LoadStatus;
@@ -9,6 +20,8 @@ export interface LoadAssessment {
   readonly averageFrameMs: number;
   readonly droppedFrames: number;
   readonly audioOverBudgetCount: number;
+  /** Операционные лимиты и временные бюджеты, адаптированные под текущую нагрузку. */
+  readonly effectiveLimits: EffectiveOperationalLimits;
 }
 
 export interface LoadDiagnosticsOptions {
@@ -16,6 +29,9 @@ export interface LoadDiagnosticsOptions {
   readonly degradeAfterFrames?: number;
   readonly recoverAfterFrames?: number;
   readonly windowSize?: number;
+  readonly qualityPreference?: QualityPreference;
+  readonly baseMinPrepareIntervalMs?: number;
+  readonly baseTimeouts?: RuntimeTimeouts;
 }
 
 export interface LoadDiagnostics {
@@ -28,8 +44,48 @@ export interface LoadDiagnostics {
 const MAX_WINDOW_SIZE = 600;
 const MAX_FRAME_MS = 60_000;
 
+const DEFAULT_BASE_TIMEOUTS: Readonly<Required<RuntimeTimeouts>> = Object.freeze({
+  prepareMs: 5000,
+  startupMs: 3000,
+  pauseMs: 2000,
+  updateMs: 2000,
+  stopMs: 2000,
+  disposeMs: 2000,
+});
+
+const MAX_ADAPTIVE_TIMEOUTS: Readonly<Required<RuntimeTimeouts>> = Object.freeze({
+  prepareMs: 15_000,
+  startupMs: 8_000,
+  pauseMs: 5_000,
+  updateMs: 5_000,
+  stopMs: 2_000,
+  disposeMs: 2_000,
+});
+
 /**
- * Косвенная диагностика устойчивой нагрузки с гистерезисом адаптации качества.
+ * Таблица адаптации операционных лимитов и временных бюджетов атомарных операций по нагрузке:
+ * под нагрузкой интервалы частых вызовов увеличиваются (сглаживая поток),
+ * а бюджеты prepare/startup/pause/update расширяются в безопасных пределах,
+ * чтобы атомарные ячейки SessionGate / SyncCoordinator не отменялись вхолостую на просадках CPU.
+ * Бюджеты stop и dispose остаются фиксированными для предсказуемой остановки.
+ */
+const LOAD_PROFILES: Readonly<Record<LoadStatus, {
+  readonly prepareIntervalScale: number;
+  readonly minUpdateIntervalMs: number;
+  readonly timeoutScale: number;
+}>> = Object.freeze({
+  nominal: Object.freeze({ prepareIntervalScale: 1, minUpdateIntervalMs: 0, timeoutScale: 1 }),
+  degraded: Object.freeze({ prepareIntervalScale: 2, minUpdateIntervalMs: 50, timeoutScale: 1.5 }),
+  overloaded: Object.freeze({ prepareIntervalScale: 4, minUpdateIntervalMs: 120, timeoutScale: 2 }),
+});
+
+function pickPositiveTimeout(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+/**
+ * Косвенная диагностика устойчивой нагрузки с гистерезисом адаптации качества
+ * и динамическим расчётом операционных лимитов.
  * Не интерпретирует снижение FPS как доказательство перегрева.
  */
 export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): LoadDiagnostics {
@@ -49,6 +105,24 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
     typeof options.windowSize === 'number' && Number.isInteger(options.windowSize) && options.windowSize >= 1
       ? Math.min(options.windowSize, MAX_WINDOW_SIZE)
       : 30;
+  const qualityPreference: QualityPreference =
+    options.qualityPreference === 'low' || options.qualityPreference === 'high'
+      ? options.qualityPreference
+      : 'adaptive';
+  const baseMinPrepareIntervalMs =
+    typeof options.baseMinPrepareIntervalMs === 'number'
+    && Number.isFinite(options.baseMinPrepareIntervalMs)
+    && options.baseMinPrepareIntervalMs >= 0
+      ? options.baseMinPrepareIntervalMs
+      : SDK_LIMITS.minPrepareIntervalMs;
+  const baseTimeouts: Readonly<Required<RuntimeTimeouts>> = Object.freeze({
+    prepareMs: pickPositiveTimeout(options.baseTimeouts?.prepareMs, DEFAULT_BASE_TIMEOUTS.prepareMs),
+    startupMs: pickPositiveTimeout(options.baseTimeouts?.startupMs, DEFAULT_BASE_TIMEOUTS.startupMs),
+    pauseMs: pickPositiveTimeout(options.baseTimeouts?.pauseMs, DEFAULT_BASE_TIMEOUTS.pauseMs),
+    updateMs: pickPositiveTimeout(options.baseTimeouts?.updateMs, DEFAULT_BASE_TIMEOUTS.updateMs),
+    stopMs: pickPositiveTimeout(options.baseTimeouts?.stopMs, DEFAULT_BASE_TIMEOUTS.stopMs),
+    disposeMs: pickPositiveTimeout(options.baseTimeouts?.disposeMs, DEFAULT_BASE_TIMEOUTS.disposeMs),
+  });
 
   const samples: number[] = [];
   let droppedFrames = 0;
@@ -56,8 +130,27 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
   let consecutiveAudioOverBudget = 0;
   let consecutiveHeavy = 0;
   let consecutiveHealthy = 0;
-  let suggestedQuality: QualityLevel = 'high';
+  let adaptiveQuality: QualityLevel = 'high';
   let status: LoadStatus = 'nominal';
+
+  function buildEffectiveLimits(): EffectiveOperationalLimits {
+    const profile = LOAD_PROFILES[status];
+    const scale = profile.timeoutScale;
+    const timeouts: Readonly<Required<RuntimeTimeouts>> = Object.freeze({
+      prepareMs: Math.min(Math.round(baseTimeouts.prepareMs * scale), Math.max(baseTimeouts.prepareMs, MAX_ADAPTIVE_TIMEOUTS.prepareMs)),
+      startupMs: Math.min(Math.round(baseTimeouts.startupMs * scale), Math.max(baseTimeouts.startupMs, MAX_ADAPTIVE_TIMEOUTS.startupMs)),
+      pauseMs: Math.min(Math.round(baseTimeouts.pauseMs * scale), Math.max(baseTimeouts.pauseMs, MAX_ADAPTIVE_TIMEOUTS.pauseMs)),
+      updateMs: Math.min(Math.round(baseTimeouts.updateMs * scale), Math.max(baseTimeouts.updateMs, MAX_ADAPTIVE_TIMEOUTS.updateMs)),
+      stopMs: baseTimeouts.stopMs,
+      disposeMs: baseTimeouts.disposeMs,
+    });
+    return Object.freeze({
+      minPrepareIntervalMs: Math.round(baseMinPrepareIntervalMs * profile.prepareIntervalScale),
+      minUpdateIntervalMs: profile.minUpdateIntervalMs,
+      operationTimeoutScale: scale,
+      timeouts,
+    });
+  }
 
   function buildAssessment(): LoadAssessment {
     let total = 0;
@@ -65,6 +158,8 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
       total += samples[i];
     }
     const averageFrameMs = samples.length > 0 ? total / samples.length : 0;
+    const suggestedQuality: QualityLevel =
+      qualityPreference === 'adaptive' ? adaptiveQuality : qualityPreference;
     return Object.freeze({
       status,
       suggestedQuality,
@@ -72,6 +167,7 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
       averageFrameMs,
       droppedFrames,
       audioOverBudgetCount,
+      effectiveLimits: buildEffectiveLimits(),
     });
   }
 
@@ -92,7 +188,7 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
         consecutiveHeavy += 1;
         consecutiveHealthy = 0;
         if (consecutiveHeavy >= degradeAfterFrames) {
-          suggestedQuality = 'low';
+          adaptiveQuality = 'low';
           status = safeMs > targetFrameMs * 1.5 || isDropped ? 'overloaded' : 'degraded';
         } else if (consecutiveHeavy >= Math.max(2, Math.floor(degradeAfterFrames / 2))) {
           status = 'degraded';
@@ -101,7 +197,7 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
         consecutiveHealthy += 1;
         consecutiveHeavy = 0;
         if (consecutiveHealthy >= recoverAfterFrames) {
-          suggestedQuality = 'high';
+          adaptiveQuality = 'high';
           status = 'nominal';
           consecutiveAudioOverBudget = 0;
         }
@@ -115,7 +211,7 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
         consecutiveAudioOverBudget += 1;
         consecutiveHealthy = 0;
         if (consecutiveAudioOverBudget >= 3) {
-          suggestedQuality = 'low';
+          adaptiveQuality = 'low';
           status = 'overloaded';
         } else {
           status = 'degraded';
@@ -135,7 +231,7 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
       consecutiveAudioOverBudget = 0;
       consecutiveHeavy = 0;
       consecutiveHealthy = 0;
-      suggestedQuality = 'high';
+      adaptiveQuality = 'high';
       status = 'nominal';
     },
   };

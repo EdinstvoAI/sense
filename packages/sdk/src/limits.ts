@@ -5,6 +5,7 @@ export const SDK_LIMITS = Object.freeze({
   maxInstances: 4,
   maxRecordKeys: 32,
   maxInputDepth: 4,
+  maxTotalNodes: 128,
   maxStringLength: 128,
   minPrepareIntervalMs: 50,
 } as const);
@@ -12,6 +13,7 @@ export const SDK_LIMITS = Object.freeze({
 export interface NormalizationLimits {
   readonly maxRecordKeys?: number;
   readonly maxInputDepth?: number;
+  readonly maxTotalNodes?: number;
   readonly maxStringLength?: number;
   readonly allowCrossRealm?: boolean;
 }
@@ -69,11 +71,17 @@ export function normalizeUntrustedRecord(
 ): Result<Record<string, unknown>, InvalidInput> {
   const maxKeys = limits.maxRecordKeys ?? SDK_LIMITS.maxRecordKeys;
   const maxDepth = limits.maxInputDepth ?? SDK_LIMITS.maxInputDepth;
+  const maxTotalNodes = limits.maxTotalNodes ?? SDK_LIMITS.maxTotalNodes;
   const maxStringLen = limits.maxStringLength ?? SDK_LIMITS.maxStringLength;
   const allowCrossRealm = limits.allowCrossRealm ?? true;
   const seen = new WeakSet<object>();
+  let visitedNodes = 0;
 
   function cloneValue(value: unknown, currentPath: string, depth: number): Result<unknown, InvalidInput> {
+    visitedNodes += 1;
+    if (visitedNodes > maxTotalNodes) {
+      return invalidInput(currentPath, 'out-of-range');
+    }
     if (value === null || typeof value === 'boolean') {
       return { ok: true, value };
     }

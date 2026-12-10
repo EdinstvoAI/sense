@@ -80,19 +80,26 @@ function createRegistry() {
 function createBackends(overrides = {}) {
   let frame = 0;
   const staged = [];
+  const stageContexts = [];
+  let graphicsReport = null;
+  let lastActiveScope = null;
   const graphics = {
-    async prepare() {
+    async prepare(_plan, ctx, report) {
+      graphicsReport = report;
+      lastActiveScope = ctx.scope;
       if (overrides.onGraphicsPrepare) await overrides.onGraphicsPrepare();
       return {
         ok: true,
         value: {
           output: 'graphics',
-          async arm(start, ctx) {
-            return { ok: true, value: { output: 'graphics', scope: ctx.scope, firstAudioFrame: start.firstAudioFrame } };
+          async arm(start, armCtx) {
+            lastActiveScope = armCtx.scope;
+            return { ok: true, value: { output: 'graphics', scope: armCtx.scope, firstAudioFrame: start.firstAudioFrame } };
           },
           async stageParameters(update, ctx) {
             staged.push(update);
-            if (overrides.onGraphicsStage) await overrides.onGraphicsStage(update);
+            stageContexts.push(ctx);
+            if (overrides.onGraphicsStage) await overrides.onGraphicsStage(update, ctx);
             return { ok: true, value: { output: 'graphics', scope: ctx.scope, sequence: update.sequence, firstAudioFrame: update.firstAudioFrame } };
           },
           async pause() { return { ok: true, value: undefined }; },
@@ -123,7 +130,18 @@ function createBackends(overrides = {}) {
       };
     },
   };
-  return { graphics, audio, staged, advanceFrames: (n) => { frame += n; } };
+  return {
+    graphics,
+    audio,
+    staged,
+    stageContexts,
+    triggerBackendInterrupt: () => {
+      if (graphicsReport && lastActiveScope) {
+        graphicsReport({ type: 'interruption', output: 'graphics', scope: lastActiveScope });
+      }
+    },
+    advanceFrames: (n) => { frame += n; },
+  };
 }
 
 test('Валидация настроек createPublicEngine, лимит экземпляров и освобождение слота при dispose', async () => {
@@ -263,8 +281,8 @@ test('Копирование входа до первого await, неизме�
   mutableScene.seed = 99999;
   mutableScene.context.parameters.energy = 0.99;
 
-  // Rate-limit на повторный prepare раньше 100 мс.
-  assert.deepEqual(await engine.prepare(createScene(0.5)), { ok: false, error: { code: 'capacity-exceeded' } });
+  // Повторный prepare во время preparing отклоняется по таблице состояний (invalid-state).
+  assert.deepEqual(await engine.prepare(createScene(0.5)), { ok: false, error: { code: 'invalid-state' } });
 
   prepGate.resolve();
   assert.deepEqual(await prepPromise, { ok: true, value: undefined });
@@ -273,6 +291,12 @@ test('Копирование входа до первого await, неизме�
   assert.equal(snap.scene.context.parameters.energy, 0.25);
   assert.ok(Object.isFrozen(snap));
   assert.ok(Object.isFrozen(snap.scene.context.parameters));
+
+  // Rate-limit на повторный prepare из легального состояния stopped раньше 100 мс.
+  await engine.stop();
+  assert.deepEqual(await engine.prepare(createScene(0.5)), { ok: false, error: { code: 'capacity-exceeded' } });
+  clock.advance(100);
+  assert.deepEqual(await engine.prepare(createScene(0.25, 1111)), { ok: true, value: undefined });
 
   await engine.start();
 
@@ -430,4 +454,79 @@ test('Регрессии ревью #7: потолок maxInstances, Proxy getPr
   assert.ok(Number.isFinite(diag.assessment().averageFrameMs));
   for (let i = 0; i < 4; i += 1) diag.recordFrame(16, false);
   assert.equal(diag.assessment().averageFrameMs, 16);
+});
+
+test('Динамические лимиты под нагрузкой: расширение таймаутов атомарных операций, maxTotalNodes и реактивная отмена при прерывании бэкенда', async () => {
+  // 1. Защита от экспоненциального дерева: на каждом уровне <= 20 ключей (< maxRecordKeys=32),
+  // глубина = 2 (< maxInputDepth=4), но всего 20 * 10 = 200 узлов (> maxTotalNodes=128).
+  const wideTree = {};
+  for (let i = 0; i < 20; i += 1) {
+    const branch = {};
+    for (let j = 0; j < 10; j += 1) branch[`v${j}`] = j;
+    wideTree[`b${i}`] = branch;
+  }
+  assert.deepEqual(normalizeUntrustedRecord(wideTree), {
+    ok: false,
+    error: { code: 'invalid-input', path: '$.b11.v5', reason: 'out-of-range' },
+  });
+
+  // 2. Адаптивные бюджеты операций: при overloaded бюджет updateMs удваивается (500 -> 1000 мс),
+  // а stopMs/disposeMs не раздуваются; качество low из опций учитывается в diagnostics().
+  const clock = createFakeClock();
+  const backends = createBackends();
+  const created = createPublicEngine({
+    registry: createRegistry(),
+    graphics: backends.graphics,
+    audio: backends.audio,
+    clock,
+    quality: 'low',
+    timeouts: { updateMs: 500, startupMs: 1000, stopMs: 1500, disposeMs: 1500 },
+    diagnostics: { targetFrameMs: 20, degradeAfterFrames: 4, recoverAfterFrames: 6 },
+  });
+  assert.equal(created.ok, true);
+  const engine = created.value;
+
+  // Фиксированное качество 'low' отражается в diagnostics() даже в nominal.
+  assert.equal(engine.diagnostics().suggestedQuality, 'low');
+  assert.equal(engine.diagnostics().effectiveLimits.timeouts.updateMs, 500);
+  assert.equal(engine.diagnostics().effectiveLimits.minUpdateIntervalMs, 0);
+
+  await engine.prepare(createScene());
+  await engine.start();
+
+  // В nominal: фактический дедлайн updateParameters в бэкенде = now + 500.
+  const t0 = clock.now();
+  await engine.updateParameters(createParams(0.4));
+  assert.equal(backends.stageContexts[0].deadlineMilliseconds - t0, 500);
+
+  // Переводим диагностику в overloaded (4 тяжёлых сброшенных кадра).
+  for (let i = 0; i < 4; i += 1) engine.reportFrameMetric(38, true);
+  const overloaded = engine.diagnostics();
+  assert.equal(overloaded.status, 'overloaded');
+  assert.equal(overloaded.effectiveLimits.operationTimeoutScale, 2);
+  assert.equal(overloaded.effectiveLimits.timeouts.updateMs, 1000);
+  assert.equal(overloaded.effectiveLimits.timeouts.startupMs, 2000);
+  assert.equal(overloaded.effectiveLimits.timeouts.stopMs, 1500);
+  assert.equal(overloaded.effectiveLimits.minUpdateIntervalMs, 120);
+
+  // Проматываем часы на 200 мс, чтобы сразу выполнить следующий апдейт и проверить расширенный бюджет 1000 мс.
+  clock.advance(200);
+  const t1 = clock.now();
+  await engine.updateParameters(createParams(0.55));
+  assert.equal(backends.stageContexts[1].deadlineMilliseconds - t1, 1000);
+
+  // 3. Динамический троттлинг (minUpdateIntervalMs=120) + реактивная отмена при аппаратном прерывании бэкенда.
+  clock.advance(10);
+  const throttled1 = engine.updateParameters(createParams(0.65));
+  const throttled2 = engine.updateParameters(createParams(0.75));
+  // throttled1 схлопывается в пользу throttled2.
+  assert.deepEqual(await throttled1, { ok: false, error: { code: 'cancelled' } });
+
+  // Аппаратное прерывание приходит напрямую из бэкенда (минуя engine.handleHostInterruption).
+  backends.triggerBackendInterrupt();
+  assert.equal(engine.snapshot().state, 'interrupted');
+  // Реактивная подписка SDK немедленно отменяет ожидающий throttled2.
+  assert.deepEqual(await throttled2, { ok: false, error: { code: 'cancelled' } });
+
+  await engine.dispose();
 });

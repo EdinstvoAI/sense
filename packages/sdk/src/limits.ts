@@ -1,0 +1,150 @@
+import { invalidInput } from '../../core/src/index.js';
+import type { InvalidInput, Result } from '../../core/src/index.js';
+
+export const SDK_LIMITS = Object.freeze({
+  maxInstances: 4,
+  maxRecordKeys: 32,
+  maxInputDepth: 4,
+  maxStringLength: 128,
+  minPrepareIntervalMs: 50,
+} as const);
+
+export interface NormalizationLimits {
+  readonly maxRecordKeys?: number;
+  readonly maxInputDepth?: number;
+  readonly maxStringLength?: number;
+  readonly allowCrossRealm?: boolean;
+}
+
+const FORBIDDEN_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Проверяет, является ли значение обычным объектом (plain record):
+ * - либо без прототипа (Object.create(null)),
+ * - либо с Object.prototype текущего realm,
+ * - либо (при allowCrossRealm) с Object.prototype другого JS realm (iframe / vm),
+ *   у которого прототип верхнего уровня — null, отсутствуют пользовательские
+ *   Symbol.toStringTag-аксессоры, а toString-тег — '[object Object]'.
+ */
+export function isPlainRecord(value: unknown, allowCrossRealm = true): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto === null || proto === Object.prototype) return true;
+  if (!allowCrossRealm) return false;
+  if (typeof proto !== 'object' || Object.getPrototypeOf(proto) !== null) return false;
+  // Защита от запуска пользовательского getter на Symbol.toStringTag до проверки дескрипторов.
+  if (
+    Object.getOwnPropertyDescriptor(value, Symbol.toStringTag) !== undefined
+    || Object.getOwnPropertyDescriptor(proto, Symbol.toStringTag) !== undefined
+  ) {
+    return false;
+  }
+  return Object.prototype.toString.call(value) === '[object Object]';
+}
+
+/**
+ * Безопасно нормализует недоверенный объект (в том числе из другого JS realm)
+ * в новый рекурсивно замороженный объект текущего realm до первого await:
+ * - ограничивает глубину и число ключей без материализации огромных списков через Reflect.ownKeys,
+ * - отклоняет аксессоры (getter/setter), символьные ключи, циклические ссылки и функции.
+ */
+export function normalizeUntrustedRecord(
+  input: unknown,
+  path = '$',
+  limits: NormalizationLimits = {},
+): Result<Record<string, unknown>, InvalidInput> {
+  const maxKeys = limits.maxRecordKeys ?? SDK_LIMITS.maxRecordKeys;
+  const maxDepth = limits.maxInputDepth ?? SDK_LIMITS.maxInputDepth;
+  const maxStringLen = limits.maxStringLength ?? SDK_LIMITS.maxStringLength;
+  const allowCrossRealm = limits.allowCrossRealm ?? true;
+  const seen = new WeakSet<object>();
+
+  function cloneValue(value: unknown, currentPath: string, depth: number): Result<unknown, InvalidInput> {
+    if (value === null || typeof value === 'boolean') {
+      return { ok: true, value };
+    }
+    if (typeof value === 'number') {
+      return { ok: true, value };
+    }
+    if (typeof value === 'string') {
+      if (value.length > maxStringLen) {
+        return invalidInput(currentPath, 'out-of-range');
+      }
+      return { ok: true, value };
+    }
+    if (typeof value !== 'object') {
+      return invalidInput(currentPath, 'invalid-property');
+    }
+    if (depth >= maxDepth) {
+      return invalidInput(currentPath, 'out-of-range');
+    }
+    if (seen.has(value)) {
+      return invalidInput(currentPath, 'unreadable-record');
+    }
+    if (!isPlainRecord(value, allowCrossRealm)) {
+      return invalidInput(currentPath, 'expected-record');
+    }
+
+    seen.add(value);
+    try {
+      // Проверяем отсутствие символьных ключей (быстрый путь на малых объектах).
+      const symbols = Object.getOwnPropertySymbols(value);
+      if (symbols.length > 0) {
+        return invalidInput(currentPath, 'unexpected-field');
+      }
+
+      const target: Record<string, unknown> = {};
+      let keyCount = 0;
+      for (const key in value) {
+        if (!Object.hasOwn(value, key)) continue;
+        if (FORBIDDEN_KEYS.has(key)) {
+          return invalidInput(`${currentPath}.${key}`, 'unexpected-field');
+        }
+        keyCount += 1;
+        if (keyCount > maxKeys) {
+          return invalidInput(currentPath, 'out-of-range');
+        }
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (!descriptor || !descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) {
+          return invalidInput(`${currentPath}.${key}`, 'invalid-property');
+        }
+        const child = cloneValue(descriptor.value, `${currentPath}.${key}`, depth + 1);
+        if (!child.ok) return child;
+        Object.defineProperty(target, key, {
+          value: child.value,
+          enumerable: true,
+          writable: false,
+          configurable: false,
+        });
+      }
+
+      // Проверяем, нет ли скрытых неперечисляемых собственных строковых полей (например, скрытый аксессор).
+      const ownNames = Object.getOwnPropertyNames(value);
+      if (ownNames.length > maxKeys) {
+        return invalidInput(currentPath, 'out-of-range');
+      }
+      if (ownNames.length !== keyCount) {
+        for (let i = 0; i < ownNames.length; i += 1) {
+          const name = ownNames[i];
+          const desc = Object.getOwnPropertyDescriptor(value, name);
+          if (!desc || !desc.enumerable || !Object.hasOwn(desc, 'value')) {
+            return invalidInput(`${currentPath}.${name}`, 'invalid-property');
+          }
+        }
+      }
+
+      return { ok: true, value: Object.freeze(target) };
+    } catch {
+      return invalidInput(currentPath, 'unreadable-record');
+    } finally {
+      seen.delete(value);
+    }
+  }
+
+  const normalized = cloneValue(input, path, 0);
+  if (!normalized.ok) return normalized;
+  if (!isPlainRecord(normalized.value, false)) {
+    return invalidInput(path, 'expected-record');
+  }
+  return { ok: true, value: normalized.value };
+}

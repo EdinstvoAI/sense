@@ -1,0 +1,378 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const vm = require('node:vm');
+
+const { createProfileRegistry } = require('./.generated/profiles/src/index.js');
+const {
+  createLoadDiagnostics,
+  createPublicEngine,
+  getActiveEngineInstancesCount,
+  normalizeUntrustedRecord,
+} = require('./.generated/sdk/src/index.js');
+
+function createFakeClock() {
+  let nowMs = 1000;
+  let nextId = 1;
+  const timers = new Map();
+  return {
+    now: () => nowMs,
+    setTimeout(callback, delayMs) {
+      const id = nextId++;
+      timers.set(id, { at: nowMs + Math.max(0, delayMs), callback });
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    advance(deltaMs) {
+      nowMs += deltaMs;
+      for (;;) {
+        let earliestId = null;
+        let earliest = null;
+        for (const [id, entry] of timers.entries()) {
+          if (entry.at <= nowMs && (!earliest || entry.at < earliest.at)) {
+            earliestId = id;
+            earliest = entry;
+          }
+        }
+        if (earliestId === null) break;
+        timers.delete(earliestId);
+        earliest.callback();
+      }
+    },
+  };
+}
+
+function createDeferred() {
+  let resolve;
+  const promise = new Promise((res) => { resolve = res; });
+  return { promise, resolve };
+}
+
+function createParams(energy = 0.3) {
+  return {
+    energy, valence: 0.55, tension: 0.25, warmth: 0.65, depth: 0.6,
+    density: 0.5, organic: 0.55, motion: 0.45, complexity: 0.5, rhythm: 0.4, variation: 0.2,
+  };
+}
+
+function createScene(energy = 0.3, seed = 4242) {
+  return {
+    version: 1,
+    seed,
+    context: { version: 1, profile: 'fluid', parameters: createParams(energy) },
+  };
+}
+
+function createRegistry() {
+  const registry = createProfileRegistry({
+    graphics: (id) => id === 'sdk.g',
+    audio: (id) => id === 'sdk.a',
+  });
+  registry.register({
+    id: 'fluid',
+    revision: 1,
+    programs: { graphics: 'sdk.g', audio: 'sdk.a' },
+    sample: () => ({ centerX: 0, centerY: 0, spread: 0.5, depth: 0.5, activity: 0.5, pulse: 0.5 }),
+  });
+  return registry;
+}
+
+function createBackends(overrides = {}) {
+  let frame = 0;
+  const staged = [];
+  const graphics = {
+    async prepare() {
+      if (overrides.onGraphicsPrepare) await overrides.onGraphicsPrepare();
+      return {
+        ok: true,
+        value: {
+          output: 'graphics',
+          async arm(start, ctx) {
+            return { ok: true, value: { output: 'graphics', scope: ctx.scope, firstAudioFrame: start.firstAudioFrame } };
+          },
+          async stageParameters(update, ctx) {
+            staged.push(update);
+            if (overrides.onGraphicsStage) await overrides.onGraphicsStage(update);
+            return { ok: true, value: { output: 'graphics', scope: ctx.scope, sequence: update.sequence, firstAudioFrame: update.firstAudioFrame } };
+          },
+          async pause() { return { ok: true, value: undefined }; },
+          draw() { return { ok: true, value: undefined }; },
+          async dispose() {},
+        },
+      };
+    },
+  };
+  const audio = {
+    async prepare() {
+      return {
+        ok: true,
+        value: {
+          output: 'audio',
+          async activate() { return { ok: true, value: undefined }; },
+          anchor() { return { ok: true, value: { frame, sampleRate: 48000, monotonicMilliseconds: 0 } }; },
+          silence() {},
+          async arm(start, ctx) {
+            return { ok: true, value: { output: 'audio', scope: ctx.scope, firstAudioFrame: start.firstAudioFrame } };
+          },
+          async stageParameters(update, ctx) {
+            return { ok: true, value: { output: 'audio', scope: ctx.scope, sequence: update.sequence, firstAudioFrame: update.firstAudioFrame } };
+          },
+          async pause() { return { ok: true, value: undefined }; },
+          async dispose() {},
+        },
+      };
+    },
+  };
+  return { graphics, audio, staged, advanceFrames: (n) => { frame += n; } };
+}
+
+test('Валидация настроек createPublicEngine, лимит экземпляров и освобождение слота при dispose', async () => {
+  const clock = createFakeClock();
+  const backends = createBackends();
+  const baseOpts = { registry: createRegistry(), graphics: backends.graphics, audio: backends.audio, clock };
+
+  assert.equal(createPublicEngine({ ...baseOpts, volume: -0.1 }).ok, false);
+  assert.equal(createPublicEngine({ ...baseOpts, volume: 1.5 }).ok, false);
+  assert.equal(createPublicEngine({ ...baseOpts, quality: 'ultra' }).ok, false);
+  assert.equal(createPublicEngine({ ...baseOpts, maxInstances: Number.NaN }).ok, false);
+  assert.equal(createPublicEngine({ ...baseOpts, maxInstances: 0 }).ok, false);
+  assert.equal(createPublicEngine({ ...baseOpts, minPrepareIntervalMs: Number.NaN }).ok, false);
+  assert.equal(createPublicEngine({ ...baseOpts, minPrepareIntervalMs: -10 }).ok, false);
+
+  // Getter в options.volume отклоняется без вызова.
+  let optGetterCalled = false;
+  const optsWithGetter = { ...baseOpts };
+  Object.defineProperty(optsWithGetter, 'volume', {
+    enumerable: true,
+    get() { optGetterCalled = true; return 0.5; },
+  });
+  assert.equal(createPublicEngine(optsWithGetter).ok, false);
+  assert.equal(optGetterCalled, false);
+
+  const before = getActiveEngineInstancesCount();
+  const e1 = createPublicEngine({ ...baseOpts, maxInstances: before + 2 });
+  const e2 = createPublicEngine({ ...baseOpts, maxInstances: before + 2 });
+  const e3 = createPublicEngine({ ...baseOpts, maxInstances: before + 2 });
+  assert.equal(e1.ok, true);
+  assert.equal(e2.ok, true);
+  assert.deepEqual(e3, { ok: false, error: { code: 'capacity-exceeded' } });
+
+  // Идемпотентный dispose освобождает ровно один слот.
+  await e1.value.dispose();
+  await e1.value.dispose();
+  assert.equal(getActiveEngineInstancesCount(), before + 1);
+
+  const e4 = createPublicEngine({ ...baseOpts, maxInstances: before + 2 });
+  assert.equal(e4.ok, true);
+  await e2.value.dispose();
+  await e4.value.dispose();
+  assert.equal(getActiveEngineInstancesCount(), before);
+});
+
+test('Cross-realm объекты принимаются безопасно, а огромные объекты, циклы и аксессоры отклоняются', async () => {
+  // Настоящий объект из другого JS realm (имитация iframe).
+  const crossRealmScene = vm.runInNewContext(`({
+    version: 1,
+    seed: 777,
+    context: {
+      version: 1,
+      profile: 'fluid',
+      parameters: {
+        energy: 0.4, valence: 0.6, tension: 0.2, warmth: 0.7, depth: 0.5,
+        density: 0.5, organic: 0.6, motion: 0.4, complexity: 0.5, rhythm: 0.3, variation: 0.1
+      }
+    }
+  })`);
+  assert.notEqual(Object.getPrototypeOf(crossRealmScene), Object.prototype);
+
+  const clock = createFakeClock();
+  const backends = createBackends();
+  const created = createPublicEngine({
+    registry: createRegistry(), graphics: backends.graphics, audio: backends.audio, clock,
+  });
+  assert.equal(created.ok, true);
+  const engine = created.value;
+
+  assert.deepEqual(await engine.prepare(crossRealmScene), { ok: true, value: undefined });
+  assert.equal(engine.snapshot().scene.seed, 777);
+
+  // Чрезмерно большой объект (> maxRecordKeys) отклоняется без падения.
+  const huge = {};
+  for (let i = 0; i < 500; i += 1) huge[`k${i}`] = i;
+  assert.equal(normalizeUntrustedRecord(huge).ok, false);
+
+  // Циклическая ссылка и аксессор (getter не вызывается!) отклоняются.
+  const cyclic = {};
+  cyclic.self = cyclic;
+  assert.equal(normalizeUntrustedRecord(cyclic).ok, false);
+
+  let getterCalled = false;
+  const withGetter = vm.runInNewContext('({})');
+  Object.defineProperty(withGetter, 'energy', {
+    enumerable: true,
+    get() { getterCalled = true; return 0.5; },
+  });
+  assert.equal(normalizeUntrustedRecord(withGetter).ok, false);
+  assert.equal(getterCalled, false);
+
+  // Пользовательский класс, Date, __proto__ (prototype pollution), Symbol-ключ и Symbol.toStringTag getter отклоняются.
+  assert.equal(normalizeUntrustedRecord(new Date()).ok, false);
+  assert.equal(normalizeUntrustedRecord(JSON.parse('{"__proto__":{"polluted":true}}')).ok, false);
+  assert.equal(normalizeUntrustedRecord({ [Symbol('secret')]: 1 }).ok, false);
+
+  let tagGetterCalled = false;
+  const fakeCrossRealm = Object.create(Object.create(null));
+  Object.defineProperty(fakeCrossRealm, Symbol.toStringTag, {
+    get() { tagGetterCalled = true; return 'Object'; },
+  });
+  assert.equal(normalizeUntrustedRecord(fakeCrossRealm).ok, false);
+  assert.equal(tagGetterCalled, false);
+
+  await engine.dispose();
+});
+
+test('Копирование входа до первого await, неизменяемость снимков, coalescing обновлений и rate-limit prepare', async () => {
+  const clock = createFakeClock();
+  const prepGate = createDeferred();
+  const stageGate = createDeferred();
+  let firstStage = true;
+  const backends = createBackends({
+    onGraphicsPrepare: () => prepGate.promise,
+    onGraphicsStage: () => {
+      if (firstStage) {
+        firstStage = false;
+        return stageGate.promise;
+      }
+      return Promise.resolve();
+    },
+  });
+
+  const created = createPublicEngine({
+    registry: createRegistry(),
+    graphics: backends.graphics,
+    audio: backends.audio,
+    clock,
+    minPrepareIntervalMs: 100,
+  });
+  assert.equal(created.ok, true);
+  const engine = created.value;
+
+  // Мутируем входную сцену сразу после вызова prepare() (до завершения await).
+  const mutableScene = createScene(0.25, 1111);
+  const prepPromise = engine.prepare(mutableScene);
+  mutableScene.seed = 99999;
+  mutableScene.context.parameters.energy = 0.99;
+
+  // Rate-limit на повторный prepare раньше 100 мс.
+  assert.deepEqual(await engine.prepare(createScene(0.5)), { ok: false, error: { code: 'capacity-exceeded' } });
+
+  prepGate.resolve();
+  assert.deepEqual(await prepPromise, { ok: true, value: undefined });
+  const snap = engine.snapshot();
+  assert.equal(snap.scene.seed, 1111);
+  assert.equal(snap.scene.context.parameters.energy, 0.25);
+  assert.ok(Object.isFrozen(snap));
+  assert.ok(Object.isFrozen(snap.scene.context.parameters));
+
+  await engine.start();
+
+  // Объединение (coalescing) конкурентных updateParameters: 2-й отменяется, 3-й применяется после 1-го.
+  const p1 = createParams(0.4);
+  const u1 = engine.updateParameters(p1);
+  p1.energy = 0.95; // мутация после вызова не должна повлиять на u1!
+  const u2 = engine.updateParameters(createParams(0.6));
+  const u3 = engine.updateParameters(createParams(0.8));
+
+  assert.deepEqual(await u2, { ok: false, error: { code: 'cancelled' } });
+  stageGate.resolve();
+  assert.deepEqual(await u1, { ok: true, value: undefined });
+  assert.deepEqual(await u3, { ok: true, value: undefined });
+
+  assert.equal(backends.staged.length, 2);
+  assert.equal(backends.staged[0].transition.to.energy, 0.4);
+  assert.equal(backends.staged[1].transition.to.energy, 0.8);
+
+  await engine.dispose();
+});
+
+test('Косвенная диагностика нагрузки с гистерезисом и без ложного вывода о перегреве', () => {
+  const diag = createLoadDiagnostics({
+    targetFrameMs: 20,
+    degradeAfterFrames: 4,
+    recoverAfterFrames: 6,
+  });
+
+  assert.equal(diag.assessment().thermalInference, 'unsupported');
+  assert.equal(diag.assessment().suggestedQuality, 'high');
+
+  // 4 тяжёлых кадра подряд -> деградация качества до low.
+  for (let i = 0; i < 4; i += 1) diag.recordFrame(32, false);
+  const degraded = diag.assessment();
+  assert.equal(degraded.suggestedQuality, 'low');
+  assert.equal(degraded.thermalInference, 'unsupported');
+  assert.ok(degraded.status === 'degraded' || degraded.status === 'overloaded');
+
+  // 3 хороших кадра недостаточно для восстановления (гистерезис = 6).
+  for (let i = 0; i < 3; i += 1) diag.recordFrame(12, false);
+  assert.equal(diag.assessment().suggestedQuality, 'low');
+
+  // Ещё 3 хороших кадра -> восстановление high / nominal.
+  for (let i = 0; i < 3; i += 1) diag.recordFrame(12, false);
+  assert.equal(diag.assessment().suggestedQuality, 'high');
+  assert.equal(diag.assessment().status, 'nominal');
+
+  // Серия перегрузок аудио -> overloaded; после восстановления одиночный всплеск даёт degraded, а не сразу overloaded.
+  diag.recordAudioBlock(true);
+  diag.recordAudioBlock(true);
+  diag.recordAudioBlock(true);
+  assert.equal(diag.assessment().status, 'overloaded');
+  assert.equal(diag.assessment().suggestedQuality, 'low');
+
+  diag.recordAudioBlock(false);
+  for (let i = 0; i < 6; i += 1) diag.recordFrame(12, false);
+  assert.equal(diag.assessment().status, 'nominal');
+  assert.equal(diag.assessment().suggestedQuality, 'high');
+
+  diag.recordAudioBlock(true);
+  assert.equal(diag.assessment().status, 'degraded');
+});
+
+test('Изоляция ошибок подписчика и безопасная реентрантность через PublicEngine', async () => {
+  const clock = createFakeClock();
+  const backends = createBackends();
+  const listenerErrors = [];
+  const created = createPublicEngine({
+    registry: createRegistry(),
+    graphics: backends.graphics,
+    audio: backends.audio,
+    clock,
+    onListenerError: (err) => listenerErrors.push(err),
+  });
+  assert.equal(created.ok, true);
+  const engine = created.value;
+
+  const seenStates = [];
+  let reentrantStopPromise = null;
+  engine.subscribe(() => {
+    throw new Error('ошибка пользовательского подписчика');
+  });
+  engine.subscribe((event) => {
+    if (event.type === 'state') {
+      assert.ok(Object.isFrozen(event.snapshot));
+      seenStates.push(event.snapshot.state);
+      if (event.snapshot.state === 'running' && !reentrantStopPromise) {
+        reentrantStopPromise = engine.stop();
+      }
+    }
+  });
+
+  await engine.prepare(createScene());
+  await engine.start();
+  assert.ok(reentrantStopPromise !== null);
+  assert.deepEqual(await reentrantStopPromise, { ok: true, value: undefined });
+  assert.equal(engine.snapshot().state, 'stopped');
+  assert.ok(listenerErrors.length >= 3);
+  assert.ok(seenStates.includes('running'));
+  assert.ok(seenStates.includes('stopped'));
+
+  await engine.dispose();
+});

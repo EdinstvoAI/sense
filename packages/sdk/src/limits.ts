@@ -18,13 +18,19 @@ export interface NormalizationLimits {
 
 const FORBIDDEN_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
 
+function hasOwnFunction(target: object, key: string): boolean {
+  const desc = Object.getOwnPropertyDescriptor(target, key);
+  return desc !== undefined && Object.hasOwn(desc, 'value') && typeof desc.value === 'function';
+}
+
 /**
  * Проверяет, является ли значение обычным объектом (plain record):
  * - либо без прототипа (Object.create(null)),
  * - либо с Object.prototype текущего realm,
  * - либо (при allowCrossRealm) с Object.prototype другого JS realm (iframe / vm),
- *   у которого прототип верхнего уровня — null, отсутствуют пользовательские
- *   Symbol.toStringTag-аксессоры, а toString-тег — '[object Object]'.
+ *   у которого прототип верхнего уровня — null, присутствуют стандартные
+ *   функции Object.prototype (constructor, hasOwnProperty, toString),
+ *   отсутствуют пользовательские Symbol.toStringTag-аксессоры, а toString-тег — '[object Object]'.
  */
 export function isPlainRecord(value: unknown, allowCrossRealm = true): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
@@ -32,6 +38,14 @@ export function isPlainRecord(value: unknown, allowCrossRealm = true): value is 
   if (proto === null || proto === Object.prototype) return true;
   if (!allowCrossRealm) return false;
   if (typeof proto !== 'object' || Object.getPrototypeOf(proto) !== null) return false;
+  // Отсекаем пользовательские прототипы вида Object.create(null) без методов Object.prototype.
+  if (
+    !hasOwnFunction(proto, 'constructor')
+    || !hasOwnFunction(proto, 'hasOwnProperty')
+    || !hasOwnFunction(proto, 'toString')
+  ) {
+    return false;
+  }
   // Защита от запуска пользовательского getter на Symbol.toStringTag до проверки дескрипторов.
   if (
     Object.getOwnPropertyDescriptor(value, Symbol.toStringTag) !== undefined
@@ -81,12 +95,12 @@ export function normalizeUntrustedRecord(
     if (seen.has(value)) {
       return invalidInput(currentPath, 'unreadable-record');
     }
-    if (!isPlainRecord(value, allowCrossRealm)) {
-      return invalidInput(currentPath, 'expected-record');
-    }
 
     seen.add(value);
     try {
+      if (!isPlainRecord(value, allowCrossRealm)) {
+        return invalidInput(currentPath, 'expected-record');
+      }
       // Проверяем отсутствие символьных ключей (быстрый путь на малых объектах).
       const symbols = Object.getOwnPropertySymbols(value);
       if (symbols.length > 0) {

@@ -25,6 +25,9 @@ export interface LoadDiagnostics {
   reset(): void;
 }
 
+const MAX_WINDOW_SIZE = 600;
+const MAX_FRAME_MS = 60_000;
+
 /**
  * Косвенная диагностика устойчивой нагрузки с гистерезисом адаптации качества.
  * Не интерпретирует снижение FPS как доказательство перегрева.
@@ -32,7 +35,7 @@ export interface LoadDiagnostics {
 export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): LoadDiagnostics {
   const targetFrameMs =
     typeof options.targetFrameMs === 'number' && Number.isFinite(options.targetFrameMs) && options.targetFrameMs > 0
-      ? options.targetFrameMs
+      ? Math.min(options.targetFrameMs, MAX_FRAME_MS)
       : 20;
   const degradeAfterFrames =
     typeof options.degradeAfterFrames === 'number' && Number.isInteger(options.degradeAfterFrames) && options.degradeAfterFrames >= 1
@@ -44,11 +47,10 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
       : 24;
   const windowSize =
     typeof options.windowSize === 'number' && Number.isInteger(options.windowSize) && options.windowSize >= 1
-      ? options.windowSize
+      ? Math.min(options.windowSize, MAX_WINDOW_SIZE)
       : 30;
 
   const samples: number[] = [];
-  let sumMs = 0;
   let droppedFrames = 0;
   let audioOverBudgetCount = 0;
   let consecutiveAudioOverBudget = 0;
@@ -58,7 +60,11 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
   let status: LoadStatus = 'nominal';
 
   function buildAssessment(): LoadAssessment {
-    const averageFrameMs = samples.length > 0 ? sumMs / samples.length : 0;
+    let total = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      total += samples[i];
+    }
+    const averageFrameMs = samples.length > 0 ? total / samples.length : 0;
     return Object.freeze({
       status,
       suggestedQuality,
@@ -71,21 +77,23 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
 
   return {
     recordFrame(frameMs: number, dropped = false): LoadAssessment {
-      const safeMs = Number.isFinite(frameMs) && frameMs >= 0 ? frameMs : targetFrameMs * 2;
+      const safeMs = Number.isFinite(frameMs) && frameMs >= 0
+        ? Math.min(frameMs, MAX_FRAME_MS)
+        : Math.min(targetFrameMs * 2, MAX_FRAME_MS);
+      const isDropped = dropped === true;
       samples.push(safeMs);
-      sumMs += safeMs;
       if (samples.length > windowSize) {
-        sumMs -= samples.shift() as number;
+        samples.shift();
       }
-      if (dropped) droppedFrames += 1;
+      if (isDropped) droppedFrames += 1;
 
-      const heavy = dropped || safeMs > targetFrameMs;
+      const heavy = isDropped || safeMs > targetFrameMs;
       if (heavy) {
         consecutiveHeavy += 1;
         consecutiveHealthy = 0;
         if (consecutiveHeavy >= degradeAfterFrames) {
           suggestedQuality = 'low';
-          status = safeMs > targetFrameMs * 1.5 || dropped ? 'overloaded' : 'degraded';
+          status = safeMs > targetFrameMs * 1.5 || isDropped ? 'overloaded' : 'degraded';
         } else if (consecutiveHeavy >= Math.max(2, Math.floor(degradeAfterFrames / 2))) {
           status = 'degraded';
         }
@@ -102,7 +110,7 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
     },
 
     recordAudioBlock(overBudget: boolean): LoadAssessment {
-      if (overBudget) {
+      if (overBudget === true) {
         audioOverBudgetCount += 1;
         consecutiveAudioOverBudget += 1;
         consecutiveHealthy = 0;
@@ -122,7 +130,6 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
 
     reset(): void {
       samples.length = 0;
-      sumMs = 0;
       droppedFrames = 0;
       audioOverBudgetCount = 0;
       consecutiveAudioOverBudget = 0;

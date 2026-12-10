@@ -4,6 +4,7 @@ const vm = require('node:vm');
 
 const { createProfileRegistry } = require('./.generated/profiles/src/index.js');
 const {
+  SDK_LIMITS,
   createLoadDiagnostics,
   createPublicEngine,
   getActiveEngineInstancesCount,
@@ -375,4 +376,58 @@ test('Изоляция ошибок подписчика и безопасная
   assert.ok(seenStates.includes('stopped'));
 
   await engine.dispose();
+});
+
+test('Регрессии ревью #7: потолок maxInstances, Proxy getPrototypeOf, custom null-proto, disposed prepare и float-стабильность диагностики', async () => {
+  const clock = createFakeClock();
+  const backends = createBackends();
+  const baseOpts = { registry: createRegistry(), graphics: backends.graphics, audio: backends.audio, clock };
+
+  // 1. Нельзя обойти глобальный потолок SDK_LIMITS.maxInstances.
+  assert.equal(createPublicEngine({ ...baseOpts, maxInstances: SDK_LIMITS.maxInstances + 1 }).ok, false);
+
+  // 2. Враждебный Proxy с бросающей ловушкой getPrototypeOf возвращает unreadable-record, а не падает исключением.
+  const throwingProxy = new Proxy({}, {
+    getPrototypeOf() { throw new Error('boom'); },
+  });
+  assert.deepEqual(normalizeUntrustedRecord(throwingProxy), {
+    ok: false,
+    error: { code: 'invalid-input', path: '$', reason: 'unreadable-record' },
+  });
+  assert.deepEqual(createPublicEngine(throwingProxy), {
+    ok: false,
+    error: { code: 'invalid-input', path: '$', reason: 'unreadable-record' },
+  });
+
+  // 3. Объект с пользовательским прототипом (даже если прототип прототипа === null) отклоняется.
+  const customNullProto = Object.assign(Object.create(null), { evil: 1 });
+  const fakePlain = Object.create(customNullProto);
+  fakePlain.a = 1;
+  assert.equal(normalizeUntrustedRecord(fakePlain).ok, false);
+
+  // 4. Getter на options.registry отклоняется без вызова.
+  let registryGetterCalled = false;
+  const optsWithRegistryGetter = { graphics: backends.graphics, audio: backends.audio, clock };
+  Object.defineProperty(optsWithRegistryGetter, 'registry', {
+    enumerable: true,
+    get() { registryGetterCalled = true; return createRegistry(); },
+  });
+  assert.equal(createPublicEngine(optsWithRegistryGetter).ok, false);
+  assert.equal(registryGetterCalled, false);
+
+  // 5. prepare() и updateParameters() на disposed-движке возвращают invalid-state, даже в окне minPrepareIntervalMs.
+  const created = createPublicEngine({ ...baseOpts, minPrepareIntervalMs: 10_000 });
+  assert.equal(created.ok, true);
+  const engine = created.value;
+  await engine.prepare(createScene());
+  await engine.dispose();
+  assert.deepEqual(await engine.prepare(createScene()), { ok: false, error: { code: 'invalid-state' } });
+  assert.deepEqual(await engine.updateParameters(createParams()), { ok: false, error: { code: 'invalid-state' } });
+
+  // 6. LoadDiagnostics устойчив к экстремальному frameMs=1e308 и не копит float64-дрейф.
+  const diag = createLoadDiagnostics({ windowSize: 4, targetFrameMs: 20 });
+  diag.recordFrame(1e308, false);
+  assert.ok(Number.isFinite(diag.assessment().averageFrameMs));
+  for (let i = 0; i < 4; i += 1) diag.recordFrame(16, false);
+  assert.equal(diag.assessment().averageFrameMs, 16);
 });

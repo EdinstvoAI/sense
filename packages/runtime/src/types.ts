@@ -123,6 +123,10 @@ export interface RuntimeTimeouts {
   readonly updateMs?: number;
   readonly stopMs?: number;
   readonly disposeMs?: number;
+  /** Шаг продления (grace extension) для незавершённой атомарной операции (например, 500 мс). */
+  readonly atomicExtensionMs?: number;
+  /** Максимальное число продлений атомарной операции (0 — без продлений). */
+  readonly maxAtomicExtensions?: number;
 }
 
 export interface RuntimeOptions {
@@ -133,6 +137,8 @@ export interface RuntimeOptions {
   readonly timeouts?: RuntimeTimeouts;
   /** Динамический резолвер временных бюджетов операций (например, подстраиваемый под нагрузку). */
   readonly resolveTimeouts?: () => RuntimeTimeouts;
+  /** Уведомление о продлении бюджета незавершённой атомарной операции. */
+  readonly onAtomicBudgetExtended?: (extensionCount: number, addedMs: number) => void;
   readonly leadFrames?: number;
   readonly transitionHistoryCapacity?: number;
   readonly maxEventChainDepth?: number;

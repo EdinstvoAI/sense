@@ -504,16 +504,18 @@ test('Динамические лимиты под нагрузкой: расш�
   const overloaded = engine.diagnostics();
   assert.equal(overloaded.status, 'overloaded');
   assert.equal(overloaded.effectiveLimits.operationTimeoutScale, 2);
-  assert.equal(overloaded.effectiveLimits.timeouts.updateMs, 1000);
+  assert.equal(overloaded.effectiveLimits.timeouts.updateMs, 500);
+  assert.equal(overloaded.effectiveLimits.timeouts.atomicExtensionMs, 500);
+  assert.equal(overloaded.effectiveLimits.timeouts.maxAtomicExtensions, 2);
   assert.equal(overloaded.effectiveLimits.timeouts.startupMs, 2000);
   assert.equal(overloaded.effectiveLimits.timeouts.stopMs, 1500);
   assert.equal(overloaded.effectiveLimits.minUpdateIntervalMs, 120);
 
-  // Проматываем часы на 200 мс, чтобы сразу выполнить следующий апдейт и проверить расширенный бюджет 1000 мс.
+  // Проматываем часы на 200 мс, чтобы сразу выполнить следующий апдейт (базовый шаг = 500 мс, +2 продления по 500 мс).
   clock.advance(200);
   const t1 = clock.now();
   await engine.updateParameters(createParams(0.55));
-  assert.equal(backends.stageContexts[1].deadlineMilliseconds - t1, 1000);
+  assert.equal(backends.stageContexts[1].deadlineMilliseconds - t1, 500);
 
   // 3. Динамический троттлинг (minUpdateIntervalMs=120) + реактивная отмена при аппаратном прерывании бэкенда.
   clock.advance(10);
@@ -527,6 +529,62 @@ test('Динамические лимиты под нагрузкой: расш�
   assert.equal(engine.snapshot().state, 'interrupted');
   // Реактивная подписка SDK немедленно отменяет ожидающий throttled2.
   assert.deepEqual(await throttled2, { ok: false, error: { code: 'cancelled' } });
+
+  await engine.dispose();
+});
+
+test('Атомарная операция 500 мс + продление 500 мс: раннее освобождение, успех в окне продления и таймаут после исчерпания', async () => {
+  const clock = createFakeClock();
+  let currentGate = null;
+  const backends = createBackends({
+    onGraphicsStage: () => (currentGate ? currentGate.promise : Promise.resolve()),
+  });
+
+  const created = createPublicEngine({
+    registry: createRegistry(),
+    graphics: backends.graphics,
+    audio: backends.audio,
+    clock,
+    diagnostics: { targetFrameMs: 20, degradeAfterFrames: 4, recoverAfterFrames: 6 },
+  });
+  assert.equal(created.ok, true);
+  const engine = created.value;
+  await engine.prepare(createScene());
+  await engine.start();
+
+  // 1. Раннее завершение (15 мс < 500 мс): освобождается немедленно, не ждёт 500 мс.
+  currentGate = createDeferred();
+  const fastPromise = engine.updateParameters(createParams(0.35));
+  clock.advance(15);
+  currentGate.resolve();
+  assert.deepEqual(await fastPromise, { ok: true, value: undefined });
+
+  // 2. Операция не закончена за 500 мс -> получает продление +500 мс и успешно завершается на 750 мс.
+  currentGate = createDeferred();
+  const extendedPromise = engine.updateParameters(createParams(0.55));
+  clock.advance(500); // сработал первый таймер -> выдано продление +500 мс (до 1000 мс)
+  clock.advance(250); // 750 мс: всё ещё в окне продления!
+  currentGate.resolve();
+  assert.deepEqual(await extendedPromise, { ok: true, value: undefined });
+
+  // 3. Операция не закончена даже после 500 + 500 = 1000 мс -> update-timeout и отмена ячейки.
+  currentGate = createDeferred();
+  const timedOutPromise = engine.updateParameters(createParams(0.75));
+  clock.advance(500);
+  clock.advance(500);
+  assert.deepEqual(await timedOutPromise, { ok: false, error: { code: 'update-timeout' } });
+  currentGate.resolve(); // поздний resolve игнорируется безопасно
+
+  // 4. В состоянии overloaded даётся 2 продления (500 + 500 + 500 = 1500 мс) -> на 1250 мс операция успевает!
+  for (let i = 0; i < 4; i += 1) engine.reportFrameMetric(40, true);
+  clock.advance(200);
+  currentGate = createDeferred();
+  const heavyPromise = engine.updateParameters(createParams(0.85));
+  clock.advance(500);
+  clock.advance(500);
+  clock.advance(250); // 1250 мс < 1500 мс
+  currentGate.resolve();
+  assert.deepEqual(await heavyPromise, { ok: true, value: undefined });
 
   await engine.dispose();
 });

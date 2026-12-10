@@ -48,35 +48,41 @@ const DEFAULT_BASE_TIMEOUTS: Readonly<Required<RuntimeTimeouts>> = Object.freeze
   prepareMs: 5000,
   startupMs: 3000,
   pauseMs: 2000,
-  updateMs: 2000,
+  updateMs: 500,
   stopMs: 2000,
   disposeMs: 2000,
+  atomicExtensionMs: 500,
+  maxAtomicExtensions: 1,
 });
 
 const MAX_ADAPTIVE_TIMEOUTS: Readonly<Required<RuntimeTimeouts>> = Object.freeze({
   prepareMs: 15_000,
   startupMs: 8_000,
   pauseMs: 5_000,
-  updateMs: 5_000,
+  updateMs: 1_500,
   stopMs: 2_000,
   disposeMs: 2_000,
+  atomicExtensionMs: 500,
+  maxAtomicExtensions: 2,
 });
 
 /**
  * Таблица адаптации операционных лимитов и временных бюджетов атомарных операций по нагрузке:
- * под нагрузкой интервалы частых вызовов увеличиваются (сглаживая поток),
- * а бюджеты prepare/startup/pause/update расширяются в безопасных пределах,
- * чтобы атомарные ячейки SessionGate / SyncCoordinator не отменялись вхолостую на просадках CPU.
- * Бюджеты stop и dispose остаются фиксированными для предсказуемой остановки.
+ * - Базовый шаг атомарной операции = 500 мс (0.5 с); при раннем завершении ячейка и таймер
+ *   освобождаются немедленно.
+ * - Если за 500 мс операция ещё не завершена, выдаётся продление +500 мс (1 раз в nominal/degraded,
+ *   до 2 раз в overloaded), чтобы атомарные ячейки SessionGate / SyncCoordinator не отменялись вхолостую.
+ * - Бюджеты stop и dispose остаются фиксированными для предсказуемой остановки.
  */
 const LOAD_PROFILES: Readonly<Record<LoadStatus, {
   readonly prepareIntervalScale: number;
   readonly minUpdateIntervalMs: number;
   readonly timeoutScale: number;
+  readonly maxAtomicExtensions: number;
 }>> = Object.freeze({
-  nominal: Object.freeze({ prepareIntervalScale: 1, minUpdateIntervalMs: 0, timeoutScale: 1 }),
-  degraded: Object.freeze({ prepareIntervalScale: 2, minUpdateIntervalMs: 50, timeoutScale: 1.5 }),
-  overloaded: Object.freeze({ prepareIntervalScale: 4, minUpdateIntervalMs: 120, timeoutScale: 2 }),
+  nominal: Object.freeze({ prepareIntervalScale: 1, minUpdateIntervalMs: 0, timeoutScale: 1, maxAtomicExtensions: 1 }),
+  degraded: Object.freeze({ prepareIntervalScale: 2, minUpdateIntervalMs: 50, timeoutScale: 1.5, maxAtomicExtensions: 1 }),
+  overloaded: Object.freeze({ prepareIntervalScale: 4, minUpdateIntervalMs: 120, timeoutScale: 2, maxAtomicExtensions: 2 }),
 });
 
 function pickPositiveTimeout(value: number | undefined, fallback: number): number {
@@ -122,6 +128,13 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
     updateMs: pickPositiveTimeout(options.baseTimeouts?.updateMs, DEFAULT_BASE_TIMEOUTS.updateMs),
     stopMs: pickPositiveTimeout(options.baseTimeouts?.stopMs, DEFAULT_BASE_TIMEOUTS.stopMs),
     disposeMs: pickPositiveTimeout(options.baseTimeouts?.disposeMs, DEFAULT_BASE_TIMEOUTS.disposeMs),
+    atomicExtensionMs: pickPositiveTimeout(options.baseTimeouts?.atomicExtensionMs, DEFAULT_BASE_TIMEOUTS.atomicExtensionMs),
+    maxAtomicExtensions:
+      typeof options.baseTimeouts?.maxAtomicExtensions === 'number'
+      && Number.isInteger(options.baseTimeouts.maxAtomicExtensions)
+      && options.baseTimeouts.maxAtomicExtensions >= 0
+        ? Math.min(options.baseTimeouts.maxAtomicExtensions, MAX_ADAPTIVE_TIMEOUTS.maxAtomicExtensions)
+        : DEFAULT_BASE_TIMEOUTS.maxAtomicExtensions,
   });
 
   const samples: number[] = [];
@@ -140,9 +153,11 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
       prepareMs: Math.min(Math.round(baseTimeouts.prepareMs * scale), Math.max(baseTimeouts.prepareMs, MAX_ADAPTIVE_TIMEOUTS.prepareMs)),
       startupMs: Math.min(Math.round(baseTimeouts.startupMs * scale), Math.max(baseTimeouts.startupMs, MAX_ADAPTIVE_TIMEOUTS.startupMs)),
       pauseMs: Math.min(Math.round(baseTimeouts.pauseMs * scale), Math.max(baseTimeouts.pauseMs, MAX_ADAPTIVE_TIMEOUTS.pauseMs)),
-      updateMs: Math.min(Math.round(baseTimeouts.updateMs * scale), Math.max(baseTimeouts.updateMs, MAX_ADAPTIVE_TIMEOUTS.updateMs)),
+      updateMs: baseTimeouts.updateMs,
       stopMs: baseTimeouts.stopMs,
       disposeMs: baseTimeouts.disposeMs,
+      atomicExtensionMs: baseTimeouts.atomicExtensionMs,
+      maxAtomicExtensions: Math.max(baseTimeouts.maxAtomicExtensions, profile.maxAtomicExtensions),
     });
     return Object.freeze({
       minPrepareIntervalMs: Math.round(baseMinPrepareIntervalMs * profile.prepareIntervalScale),

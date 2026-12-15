@@ -4,14 +4,16 @@ import type { InvalidInput, Result } from '../../core/src/index.js';
 export const SDK_LIMITS = Object.freeze({
   maxInstances: 4,
   maxRecordKeys: 32,
-  maxInputDepth: 4,
-  maxTotalNodes: 128,
+  maxArrayLength: 64,
+  maxInputDepth: 6,
+  maxTotalNodes: 256,
   maxStringLength: 128,
   minPrepareIntervalMs: 50,
 } as const);
 
 export interface NormalizationLimits {
   readonly maxRecordKeys?: number;
+  readonly maxArrayLength?: number;
   readonly maxInputDepth?: number;
   readonly maxTotalNodes?: number;
   readonly maxStringLength?: number;
@@ -77,6 +79,7 @@ export function normalizeUntrustedRecord(
   limits: NormalizationLimits = {},
 ): Result<Record<string, unknown>, InvalidInput> {
   const maxKeys = pickPositiveIntLimit(limits.maxRecordKeys, SDK_LIMITS.maxRecordKeys, SDK_LIMITS.maxRecordKeys);
+  const maxArrayLen = pickPositiveIntLimit(limits.maxArrayLength, SDK_LIMITS.maxArrayLength, SDK_LIMITS.maxArrayLength);
   const maxDepth = pickPositiveIntLimit(limits.maxInputDepth, SDK_LIMITS.maxInputDepth, SDK_LIMITS.maxInputDepth);
   const maxTotalNodes = pickPositiveIntLimit(limits.maxTotalNodes, SDK_LIMITS.maxTotalNodes, SDK_LIMITS.maxTotalNodes);
   const maxStringLen = pickPositiveIntLimit(limits.maxStringLength, SDK_LIMITS.maxStringLength, SDK_LIMITS.maxStringLength);
@@ -113,6 +116,32 @@ export function normalizeUntrustedRecord(
 
     seen.add(value);
     try {
+      // Поддержка вложенных плотных массивов (например, timeline в SceneV1) на глубине > 0.
+      if (depth > 0 && Array.isArray(value)) {
+        if (value.length > maxArrayLen) {
+          return invalidInput(currentPath, 'out-of-range');
+        }
+        const symbols = Object.getOwnPropertySymbols(value);
+        if (symbols.length > 0) {
+          return invalidInput(currentPath, 'unexpected-field');
+        }
+        const ownNames = Object.getOwnPropertyNames(value);
+        if (ownNames.length !== value.length + 1) {
+          return invalidInput(currentPath, 'invalid-property');
+        }
+        const copy: unknown[] = [];
+        for (let i = 0; i < value.length; i += 1) {
+          const desc = Object.getOwnPropertyDescriptor(value, i);
+          if (!desc || !desc.enumerable || !Object.hasOwn(desc, 'value')) {
+            return invalidInput(`${currentPath}[${i}]`, 'invalid-property');
+          }
+          const item = cloneValue(desc.value, `${currentPath}[${i}]`, depth + 1);
+          if (!item.ok) return item;
+          copy.push(item.value);
+        }
+        return { ok: true, value: Object.freeze(copy) };
+      }
+
       if (!isPlainRecord(value, allowCrossRealm)) {
         return invalidInput(currentPath, 'expected-record');
       }

@@ -29,3 +29,21 @@ export {
   createPublicEngine,
   getActiveEngineInstancesCount,
 } from './sdk.js';
+
+export {
+  SCENE_LIMITS,
+  compareSceneSignatures,
+  computeSceneStructuralSignature,
+  evaluateSceneAt,
+  exportScene,
+  importScene,
+  migrateScene,
+  validateScene,
+} from '../../scenes/src/index.js';
+export type {
+  SceneEasing,
+  SceneError,
+  SceneKeyframeV1,
+  SceneStructuralSignature,
+  SceneV1,
+} from '../../scenes/src/index.js';

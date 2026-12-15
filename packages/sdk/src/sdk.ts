@@ -3,6 +3,7 @@ import type { EngineError, EngineState, Result, SessionSeconds } from '../../cor
 import { validateSemanticParameters } from '../../parameters/src/index.js';
 import type { SemanticParameters } from '../../parameters/src/index.js';
 import type { ProfileRegistry } from '../../profiles/src/index.js';
+import { exportScene } from '../../scenes/src/index.js';
 import { createRuntimeLifecycle } from '../../runtime/src/index.js';
 import type {
   AudioBackend,
@@ -53,6 +54,7 @@ export interface PublicEngine {
   reportFrameMetric(frameMs: number, dropped?: boolean): LoadAssessment;
   reportAudioMetric(overBudget: boolean): LoadAssessment;
   diagnostics(): LoadAssessment;
+  exportScene(): Result<string, EngineError>;
   snapshot(): EngineSnapshot;
   subscribe(listener: (event: EngineEvent) => void): () => void;
 }
@@ -424,6 +426,14 @@ export function createPublicEngine(inputOptions: PublicEngineOptions): Result<Pu
 
     diagnostics(): LoadAssessment {
       return diagnostics.assessment();
+    },
+
+    exportScene(): Result<string, EngineError> {
+      const currentScene = runtime.snapshot().scene;
+      if (!currentScene) {
+        return { ok: false, error: { code: 'invalid-state' } };
+      }
+      return exportScene(currentScene);
     },
 
     snapshot(): EngineSnapshot {

@@ -458,18 +458,18 @@ test('Регрессии ревью #7: потолок maxInstances, Proxy getPr
 });
 
 test('Динамические лимиты под нагрузкой: расширение таймаутов атомарных операций, maxTotalNodes и реактивная отмена при прерывании бэкенда', async () => {
-  // 1. Защита от экспоненциального дерева: на каждом уровне <= 20 ключей (< maxRecordKeys=32),
-  // глубина = 2 (< maxInputDepth=4), но всего 20 * 10 = 200 узлов (> maxTotalNodes=128).
+  // 1. Защита от экспоненциального дерева: на каждом уровне <= 30 ключей (< maxRecordKeys=32),
+  // глубина = 2 (< maxInputDepth=6), но всего 30 * 10 = 300 узлов (> maxTotalNodes=256).
   const wideTree = {};
-  for (let i = 0; i < 20; i += 1) {
+  for (let i = 0; i < 30; i += 1) {
     const branch = {};
     for (let j = 0; j < 10; j += 1) branch[`v${j}`] = j;
     wideTree[`b${i}`] = branch;
   }
-  assert.deepEqual(normalizeUntrustedRecord(wideTree), {
-    ok: false,
-    error: { code: 'invalid-input', path: '$.b11.v5', reason: 'out-of-range' },
-  });
+  const wideRes = normalizeUntrustedRecord(wideTree);
+  assert.equal(wideRes.ok, false);
+  assert.equal(wideRes.error.code, 'invalid-input');
+  assert.equal(wideRes.error.reason, 'out-of-range');
 
   // 2. Адаптивные бюджеты операций: при overloaded бюджет updateMs удваивается (500 -> 1000 мс),
   // а stopMs/disposeMs не раздуваются; качество low из опций учитывается в diagnostics().

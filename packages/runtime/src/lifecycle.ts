@@ -2,7 +2,6 @@ import {
   audioFrameToSessionSeconds,
   canRunCommandInState,
   invalidInput,
-  readOwnFields,
 } from '../../core/src/index.js';
 import type {
   EngineError,
@@ -15,7 +14,7 @@ import type {
 import { validateSemanticParameters } from '../../parameters/src/index.js';
 import type { MutableParameters, SemanticParameters } from '../../parameters/src/index.js';
 import type { ProfilePlan } from '../../profiles/src/index.js';
-import { validateSemanticContext } from '../../scenes/src/index.js';
+import { validateScene } from '../../scenes/src/index.js';
 import type { SceneV1 } from '../../scenes/src/index.js';
 import { wrapSessionGate } from './coordinator.js';
 import type { SyncCoordinator } from './coordinator.js';
@@ -98,31 +97,7 @@ function createCancellationController(): CancellationController {
 }
 
 function validateSceneV1(input: unknown): Result<SceneV1, EngineError> {
-  const header = readOwnFields(input, ['version'], '$', { allowExtra: true });
-  if (!header.ok) return header;
-  const { version } = header.value;
-  if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) {
-    return invalidInput('$.version', 'invalid-version');
-  }
-  if (version !== 1) {
-    return { ok: false, error: { code: 'unsupported-version', path: '$.version', version } };
-  }
-  const fields = readOwnFields(input, ['version', 'seed', 'context'] as const, '$');
-  if (!fields.ok) return fields;
-  const { seed, context } = fields.value;
-  if (typeof seed !== 'number' || !Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff) {
-    return invalidInput('$.seed', 'out-of-range');
-  }
-  const validatedContext = validateSemanticContext(context);
-  if (!validatedContext.ok) return validatedContext;
-  return {
-    ok: true,
-    value: Object.freeze({
-      version: 1,
-      seed,
-      context: validatedContext.value,
-    }),
-  };
+  return validateScene(input, '$');
 }
 
 function isMatchingScope(actual: OperationScope, expected: OperationScope): boolean {

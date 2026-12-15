@@ -121,6 +121,19 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
     && options.baseMinPrepareIntervalMs >= 0
       ? options.baseMinPrepareIntervalMs
       : SDK_LIMITS.minPrepareIntervalMs;
+  const explicitAtomicExtensionMs =
+    typeof options.baseTimeouts?.atomicExtensionMs === 'number'
+    && Number.isFinite(options.baseTimeouts.atomicExtensionMs)
+    && options.baseTimeouts.atomicExtensionMs >= 0
+      ? Math.min(options.baseTimeouts.atomicExtensionMs, MAX_ADAPTIVE_TIMEOUTS.atomicExtensionMs)
+      : DEFAULT_BASE_TIMEOUTS.atomicExtensionMs;
+  const explicitMaxAtomicExtensions =
+    typeof options.baseTimeouts?.maxAtomicExtensions === 'number'
+    && Number.isInteger(options.baseTimeouts.maxAtomicExtensions)
+    && options.baseTimeouts.maxAtomicExtensions >= 0
+      ? Math.min(options.baseTimeouts.maxAtomicExtensions, MAX_ADAPTIVE_TIMEOUTS.maxAtomicExtensions)
+      : undefined;
+
   const baseTimeouts: Readonly<Required<RuntimeTimeouts>> = Object.freeze({
     prepareMs: pickPositiveTimeout(options.baseTimeouts?.prepareMs, DEFAULT_BASE_TIMEOUTS.prepareMs),
     startupMs: pickPositiveTimeout(options.baseTimeouts?.startupMs, DEFAULT_BASE_TIMEOUTS.startupMs),
@@ -128,13 +141,8 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
     updateMs: pickPositiveTimeout(options.baseTimeouts?.updateMs, DEFAULT_BASE_TIMEOUTS.updateMs),
     stopMs: pickPositiveTimeout(options.baseTimeouts?.stopMs, DEFAULT_BASE_TIMEOUTS.stopMs),
     disposeMs: pickPositiveTimeout(options.baseTimeouts?.disposeMs, DEFAULT_BASE_TIMEOUTS.disposeMs),
-    atomicExtensionMs: pickPositiveTimeout(options.baseTimeouts?.atomicExtensionMs, DEFAULT_BASE_TIMEOUTS.atomicExtensionMs),
-    maxAtomicExtensions:
-      typeof options.baseTimeouts?.maxAtomicExtensions === 'number'
-      && Number.isInteger(options.baseTimeouts.maxAtomicExtensions)
-      && options.baseTimeouts.maxAtomicExtensions >= 0
-        ? Math.min(options.baseTimeouts.maxAtomicExtensions, MAX_ADAPTIVE_TIMEOUTS.maxAtomicExtensions)
-        : DEFAULT_BASE_TIMEOUTS.maxAtomicExtensions,
+    atomicExtensionMs: explicitAtomicExtensionMs,
+    maxAtomicExtensions: explicitMaxAtomicExtensions ?? DEFAULT_BASE_TIMEOUTS.maxAtomicExtensions,
   });
 
   const samples: number[] = [];
@@ -149,6 +157,10 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
   function buildEffectiveLimits(): EffectiveOperationalLimits {
     const profile = LOAD_PROFILES[status];
     const scale = profile.timeoutScale;
+    // Если хост явно передал maxAtomicExtensions (в том числе 0), не превышаем этот предел.
+    const effectiveMaxExtensions = explicitMaxAtomicExtensions !== undefined
+      ? Math.min(explicitMaxAtomicExtensions, profile.maxAtomicExtensions)
+      : profile.maxAtomicExtensions;
     const timeouts: Readonly<Required<RuntimeTimeouts>> = Object.freeze({
       prepareMs: Math.min(Math.round(baseTimeouts.prepareMs * scale), Math.max(baseTimeouts.prepareMs, MAX_ADAPTIVE_TIMEOUTS.prepareMs)),
       startupMs: Math.min(Math.round(baseTimeouts.startupMs * scale), Math.max(baseTimeouts.startupMs, MAX_ADAPTIVE_TIMEOUTS.startupMs)),
@@ -157,7 +169,7 @@ export function createLoadDiagnostics(options: LoadDiagnosticsOptions = {}): Loa
       stopMs: baseTimeouts.stopMs,
       disposeMs: baseTimeouts.disposeMs,
       atomicExtensionMs: baseTimeouts.atomicExtensionMs,
-      maxAtomicExtensions: Math.max(baseTimeouts.maxAtomicExtensions, profile.maxAtomicExtensions),
+      maxAtomicExtensions: effectiveMaxExtensions,
     });
     return Object.freeze({
       minPrepareIntervalMs: Math.round(baseMinPrepareIntervalMs * profile.prepareIntervalScale),

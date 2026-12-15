@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 
 const { createProfileRegistry } = require('./.generated/profiles/src/index.js');
+const { createRuntimeLifecycle } = require('./.generated/runtime/src/index.js');
 const {
   SDK_LIMITS,
   createLoadDiagnostics,
@@ -587,4 +588,101 @@ test('Атомарная операция 500 мс + продление 500 мс
   assert.deepEqual(await heavyPromise, { ok: true, value: undefined });
 
   await engine.dispose();
+});
+
+test('Регрессии полного аудита PR #20: валидация вложенных опций, maxAtomicExtensions=0, без побочных эффектов при invalid-state, NaN-лимиты и защита raceWithBudget', async () => {
+  const clock = createFakeClock();
+  const stageGate = createDeferred();
+  let firstStage = true;
+  const backends = createBackends({
+    onGraphicsStage: () => {
+      if (firstStage) {
+        firstStage = false;
+        return stageGate.promise;
+      }
+      return Promise.resolve();
+    },
+  });
+  const baseOpts = { registry: createRegistry(), graphics: backends.graphics, audio: backends.audio, clock };
+
+  // 1. Вложенные diagnostics/timeouts с геттерами и невалидные коллбеки отклоняются без исключения и утечки слота.
+  const beforeSlots = getActiveEngineInstancesCount();
+  const badDiag = {};
+  Object.defineProperty(badDiag, 'targetFrameMs', {
+    enumerable: true,
+    get() { throw new Error('boom'); },
+  });
+  assert.equal(createPublicEngine({ ...baseOpts, diagnostics: badDiag }).ok, false);
+  assert.equal(createPublicEngine({ ...baseOpts, timeouts: null }).ok, false);
+  assert.equal(createPublicEngine({ ...baseOpts, maxEventChainDepth: Number.NaN }).ok, false);
+  assert.equal(createPublicEngine({ ...baseOpts, onListenerError: 'not-a-fn' }).ok, false);
+  assert.equal(getActiveEngineInstancesCount(), beforeSlots);
+
+  // 2. Явный запрет продлений maxAtomicExtensions=0 и atomicExtensionMs=0 не переопределяется профилем overloaded.
+  const strictDiag = createLoadDiagnostics({
+    degradeAfterFrames: 2,
+    baseTimeouts: { updateMs: 500, atomicExtensionMs: 0, maxAtomicExtensions: 0 },
+  });
+  strictDiag.recordFrame(45, true);
+  strictDiag.recordFrame(45, true);
+  assert.equal(strictDiag.assessment().status, 'overloaded');
+  assert.equal(strictDiag.assessment().effectiveLimits.timeouts.maxAtomicExtensions, 0);
+  assert.equal(strictDiag.assessment().effectiveLimits.timeouts.atomicExtensionMs, 0);
+
+  // 3. NaN в NormalizationLimits не отключает лимиты normalizeUntrustedRecord.
+  const huge = {};
+  for (let i = 0; i < 60; i += 1) huge[`k${i}`] = i;
+  assert.equal(
+    normalizeUntrustedRecord(huge, '$', {
+      maxRecordKeys: Number.NaN,
+      maxInputDepth: Number.NaN,
+      maxTotalNodes: Number.NaN,
+    }).ok,
+    false,
+  );
+
+  // 4. Незаконные команды (stop в idle, prepare в running) не сбрасывают diagnostics и pendingUpdate; subscribe(null) безопасен.
+  const created = createPublicEngine(baseOpts);
+  assert.equal(created.ok, true);
+  const engine = created.value;
+  const noopUnsub = engine.subscribe(null);
+  noopUnsub();
+
+  engine.reportFrameMetric(35, true);
+  assert.equal(engine.diagnostics().droppedFrames, 1);
+  assert.deepEqual(await engine.stop(), { ok: false, error: { code: 'invalid-state' } });
+  assert.equal(engine.diagnostics().droppedFrames, 1);
+
+  await engine.prepare(createScene());
+  await engine.start();
+  const u1 = engine.updateParameters(createParams(0.4));
+  const u2 = engine.updateParameters(createParams(0.7));
+  // prepare() в running запрещён -> не должен отменять валидный pendingUpdate u2!
+  assert.deepEqual(await engine.prepare(createScene()), { ok: false, error: { code: 'invalid-state' } });
+  stageGate.resolve();
+  assert.deepEqual(await u1, { ok: true, value: undefined });
+  assert.deepEqual(await u2, { ok: true, value: undefined });
+
+  await engine.dispose();
+
+  // 5. Исключение в onAtomicBudgetExtended не вызывает deadlock таймера raceWithBudget.
+  const rtClock = createFakeClock();
+  const stuckGate = createDeferred();
+  const rtBackends = createBackends({ onGraphicsStage: () => stuckGate.promise });
+  const runtime = createRuntimeLifecycle({
+    registry: createRegistry(),
+    graphics: rtBackends.graphics,
+    audio: rtBackends.audio,
+    clock: rtClock,
+    timeouts: { updateMs: 500, atomicExtensionMs: 500, maxAtomicExtensions: 1 },
+    onAtomicBudgetExtended() { throw new Error('observer crash'); },
+  });
+  await runtime.prepare(createScene());
+  await runtime.start();
+  const timedOut = runtime.updateParameters(createParams(0.5));
+  rtClock.advance(500);
+  rtClock.advance(500);
+  assert.deepEqual(await timedOut, { ok: false, error: { code: 'update-timeout' } });
+  stuckGate.resolve();
+  await runtime.dispose();
 });

@@ -266,9 +266,14 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         if (!context.cancellation.aborted && extensionMs > 0 && extensionsUsed < maxExtensions) {
           extensionsUsed += 1;
           effectiveDeadline = clock.now() + extensionMs;
-          atomicGrace?.onExtend?.(effectiveDeadline);
-          options.onAtomicBudgetExtended?.(extensionsUsed, extensionMs);
+          // Сначала ставим следующий таймер, чтобы ошибка в пользовательском коллбеке не привела к deadlock.
           timerHandle = clock.setTimeout(onTimer, extensionMs);
+          atomicGrace?.onExtend?.(effectiveDeadline);
+          try {
+            options.onAtomicBudgetExtended?.(extensionsUsed, extensionMs);
+          } catch {
+            // Изоляция ошибок внешнего наблюдателя продлений.
+          }
           return;
         }
         finish({ ok: false, error: onTimeout() });
@@ -288,7 +293,10 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
 
       promise.then(
         (value) => {
-          if (settled || context.cancellation.aborted || clock.now() >= effectiveDeadline) {
+          // Учитываем доступное grace-окно на случай, если promise завершился ровно на границе
+          // clock.now() === effectiveDeadline раньше срабатывания таймера продления.
+          const maxPossibleDeadline = effectiveDeadline + Math.max(0, maxExtensions - extensionsUsed) * extensionMs;
+          if (settled || context.cancellation.aborted || clock.now() >= maxPossibleDeadline) {
             if (!settled) {
               finish({
                 ok: false,

@@ -134,16 +134,48 @@ function validateTechnicalOptions(input: unknown): Result<{
 
     const timeoutsField = readOwnDataField(input, 'timeouts');
     if (!timeoutsField.ok) return timeoutsField;
+    let normalizedTimeouts: RuntimeTimeouts | undefined;
+    if (timeoutsField.value !== undefined) {
+      const checkedTimeouts = normalizeUntrustedRecord(timeoutsField.value, '$.timeouts');
+      if (!checkedTimeouts.ok) return checkedTimeouts;
+      normalizedTimeouts = checkedTimeouts.value as RuntimeTimeouts;
+    }
+
     const diagnosticsField = readOwnDataField(input, 'diagnostics');
     if (!diagnosticsField.ok) return diagnosticsField;
+    let normalizedDiagnostics: LoadDiagnosticsOptions | undefined;
+    if (diagnosticsField.value !== undefined) {
+      const checkedDiagnostics = normalizeUntrustedRecord(diagnosticsField.value, '$.diagnostics');
+      if (!checkedDiagnostics.ok) return checkedDiagnostics;
+      normalizedDiagnostics = checkedDiagnostics.value as LoadDiagnosticsOptions;
+    }
+
     const maxChainField = readOwnDataField(input, 'maxEventChainDepth');
     if (!maxChainField.ok) return maxChainField;
+    if (
+      maxChainField.value !== undefined
+      && (typeof maxChainField.value !== 'number' || !Number.isInteger(maxChainField.value) || maxChainField.value < 1)
+    ) {
+      return invalidInput('$.maxEventChainDepth', 'out-of-range');
+    }
+
     const onListenerErrorField = readOwnDataField(input, 'onListenerError');
     if (!onListenerErrorField.ok) return onListenerErrorField;
+    if (onListenerErrorField.value !== undefined && typeof onListenerErrorField.value !== 'function') {
+      return invalidInput('$.onListenerError', 'expected-function');
+    }
+
     const onRecursionLimitField = readOwnDataField(input, 'onRecursionLimit');
     if (!onRecursionLimitField.ok) return onRecursionLimitField;
+    if (onRecursionLimitField.value !== undefined && typeof onRecursionLimitField.value !== 'function') {
+      return invalidInput('$.onRecursionLimit', 'expected-function');
+    }
+
     const createGateField = readOwnDataField(input, 'createGate');
     if (!createGateField.ok) return createGateField;
+    if (createGateField.value !== undefined && typeof createGateField.value !== 'function') {
+      return invalidInput('$.createGate', 'expected-function');
+    }
 
     const copiedOptions: PublicEngineOptions = {
       quality: quality as QualityPreference,
@@ -154,8 +186,8 @@ function validateTechnicalOptions(input: unknown): Result<{
       graphics: graphicsField.value as GraphicsBackend,
       audio: audioField.value as AudioBackend,
       clock: clockField.value as RuntimeClock,
-      timeouts: timeoutsField.value as RuntimeTimeouts | undefined,
-      diagnostics: diagnosticsField.value as LoadDiagnosticsOptions | undefined,
+      timeouts: normalizedTimeouts,
+      diagnostics: normalizedDiagnostics,
       maxEventChainDepth: maxChainField.value as number | undefined,
       onListenerError: onListenerErrorField.value as ((error: unknown) => void) | undefined,
       onRecursionLimit: onRecursionLimitField.value as ((limit: number) => void) | undefined,
@@ -303,10 +335,10 @@ export function createPublicEngine(inputOptions: PublicEngineOptions): Result<Pu
 
   const engine: PublicEngine = Object.freeze({
     prepare(input?: unknown): Promise<Result<void, EngineError>> {
-      cancelPendingUpdate();
       if (!canRunCommandInState(runtime.snapshot().state, 'prepare')) {
         return runtime.prepare(undefined);
       }
+      cancelPendingUpdate();
       const now = options.clock.now();
       const effectivePrepareInterval = diagnostics.assessment().effectiveLimits.minPrepareIntervalMs;
       if (!Number.isFinite(now) || now - lastPrepareAtMs < effectivePrepareInterval) {
@@ -335,6 +367,9 @@ export function createPublicEngine(inputOptions: PublicEngineOptions): Result<Pu
     },
 
     stop() {
+      if (!canRunCommandInState(runtime.snapshot().state, 'stop')) {
+        return runtime.stop();
+      }
       cancelPendingUpdate();
       diagnostics.reset();
       return runtime.stop();
@@ -396,6 +431,9 @@ export function createPublicEngine(inputOptions: PublicEngineOptions): Result<Pu
     },
 
     subscribe(listener: (event: EngineEvent) => void) {
+      if (typeof listener !== 'function') {
+        return () => {};
+      }
       return runtime.subscribe(listener);
     },
   });

@@ -58,6 +58,13 @@ export function isPlainRecord(value: unknown, allowCrossRealm = true): value is 
   return Object.prototype.toString.call(value) === '[object Object]';
 }
 
+function pickPositiveIntLimit(value: number | undefined, fallback: number, hardMax: number): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    return fallback;
+  }
+  return Math.min(value, hardMax);
+}
+
 /**
  * Безопасно нормализует недоверенный объект (в том числе из другого JS realm)
  * в новый рекурсивно замороженный объект текущего realm до первого await:
@@ -69,10 +76,10 @@ export function normalizeUntrustedRecord(
   path = '$',
   limits: NormalizationLimits = {},
 ): Result<Record<string, unknown>, InvalidInput> {
-  const maxKeys = limits.maxRecordKeys ?? SDK_LIMITS.maxRecordKeys;
-  const maxDepth = limits.maxInputDepth ?? SDK_LIMITS.maxInputDepth;
-  const maxTotalNodes = limits.maxTotalNodes ?? SDK_LIMITS.maxTotalNodes;
-  const maxStringLen = limits.maxStringLength ?? SDK_LIMITS.maxStringLength;
+  const maxKeys = pickPositiveIntLimit(limits.maxRecordKeys, SDK_LIMITS.maxRecordKeys, SDK_LIMITS.maxRecordKeys);
+  const maxDepth = pickPositiveIntLimit(limits.maxInputDepth, SDK_LIMITS.maxInputDepth, SDK_LIMITS.maxInputDepth);
+  const maxTotalNodes = pickPositiveIntLimit(limits.maxTotalNodes, SDK_LIMITS.maxTotalNodes, SDK_LIMITS.maxTotalNodes);
+  const maxStringLen = pickPositiveIntLimit(limits.maxStringLength, SDK_LIMITS.maxStringLength, SDK_LIMITS.maxStringLength);
   const allowCrossRealm = limits.allowCrossRealm ?? true;
   const seen = new WeakSet<object>();
   let visitedNodes = 0;

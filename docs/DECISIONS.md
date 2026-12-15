@@ -104,3 +104,21 @@
 ### Проверки
 
 Автоматизированные тесты находятся в `docs/architecture/time-sync.test.cjs`, матрица совместимости и traceability — в [docs/TIME-SYNC.md](TIME-SYNC.md).
+
+## ADR-0006 — Публичный SDK, Security by Design и граница внешних bindings
+
+- **Статус:** принято (Issue #7)
+- **Контекст:** движок Sense Engine должен встраиваться в веб-приложения (включая «Истину» и Sense Studio), `iframe` и будущие внешние bindings без утечки UI-зависимостей, без выполнения произвольного кода и с защитой от некорректного/перегружающего ввода.
+- **Решение:**
+  1. Зафиксирован публичный слой `packages/sdk` (`createPublicEngine`, `normalizeUntrustedRecord`, `createLoadDiagnostics`, `SDK_LIMITS`), включённый в AST-проверку графа импортов (`docs/architecture/check.cjs`) без права зависимости от `studio` и DOM.
+  2. Принята явная поддержка cross-realm plain-объектов (`iframe` / `vm.runInNewContext`) при сохранении строгих проверок: только собственные перечисляемые data-свойства, запрет аксессоров, `Symbol`-ключей, `Symbol.toStringTag`-геттеров, циклов и ключей prototype pollution (`__proto__`, `constructor`, `prototype`), ограничение ключей/глубины/длин строк (`SDK_LIMITS`) и синхронная заморозка копии до первого `await`.
+  3. Зафиксирована граница модели угроз: `packages/sdk` не является песочницей против враждебного кода (`Proxy`) в том же JS realm; изоляция недоверенного JS-кода выполняется на уровне хоста (iframe/процесс/CSP).
+  4. Лимиты разделены на **статические лимиты безопасности** (`SDK_LIMITS`: `maxInstances`, `maxRecordKeys`, `maxInputDepth`, `maxTotalNodes`, `maxStringLength`, которые никогда не ослабляются) и **динамические операционные лимиты** (`LoadAssessment.effectiveLimits`), адаптируемые под нагрузку (`nominal` / `degraded` / `overloaded`): масштабируются `minPrepareIntervalMs`, coalescing-интервал `minUpdateIntervalMs` и временные бюджеты атомарных операций (`prepareMs`, `startupMs`, `pauseMs`, `updateMs` через `resolveTimeouts` с верхним потолком, чтобы атомарные ячейки `SessionGate` / `SyncCoordinator` не отменялись вхолостую на просадках CPU, при фиксированных `stopMs`/`disposeMs`). Допустимость команд проверяется через единую таблицу `canRunCommandInState` из `packages/core` с реактивной отменой очереди при любом несовместимом переходе Runtime.
+  5. Косвенная диагностика нагрузки (`LoadDiagnostics`) использует гистерезис для `suggestedQuality` и явно возвращает `thermalInference: 'unsupported'`, не трактуя падение FPS как доказательство перегрева.
+  6. Любая криптография в будущих внешних bindings, подписях пресетов или обмене подчиняется политике постквантовой криптографии ([ADR-0003](#adr-0003--политика-постквантовой-криптографии)).
+- **Альтернативы:**
+  - *Отклонять любые cross-realm объекты (`proto !== Object.prototype`):* ломает легитимную интеграцию через `iframe` и изолированные контексты.
+  - *Использовать `structuredClone` напрямую:* не защищает от огромных графов, циклических ссылок (которые `structuredClone` молча копирует) и не даёт детерминированных кодов ошибок `InvalidInput`.
+  - *Интерпретировать падение FPS как перегрев:* приводит к ложным срабатываниям при фоновой нагрузке ОС.
+- **Ограничения и дальнейшие шаги:** физический 30-минутный стресс-тест и измерение реальных бюджетов CPU/GPU/памяти на мобильных устройствах выполняются в рамках #11.
+- **Ссылки:** [Issue #7](https://github.com/EdinstvoAI/Edinstvo-Sense/issues/7), [docs/SDK.md](SDK.md), `docs/architecture/sdk.test.cjs`.

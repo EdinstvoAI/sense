@@ -133,13 +133,43 @@ function isMatchingScope(actual: OperationScope, expected: OperationScope): bool
 
 export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycle {
   const { registry, graphics: graphicsBackend, audio: audioBackend, clock } = options;
-  const timeouts = {
+  const baseTimeouts = {
     prepareMs: options.timeouts?.prepareMs ?? DEFAULT_TIMEOUTS.prepareMs,
     startupMs: options.timeouts?.startupMs ?? DEFAULT_TIMEOUTS.startupMs,
     pauseMs: options.timeouts?.pauseMs ?? DEFAULT_TIMEOUTS.pauseMs,
     updateMs: options.timeouts?.updateMs ?? DEFAULT_TIMEOUTS.updateMs,
     stopMs: options.timeouts?.stopMs ?? DEFAULT_TIMEOUTS.stopMs,
     disposeMs: options.timeouts?.disposeMs ?? DEFAULT_TIMEOUTS.disposeMs,
+    atomicExtensionMs: options.timeouts?.atomicExtensionMs ?? 0,
+    maxAtomicExtensions: options.timeouts?.maxAtomicExtensions ?? 0,
+  };
+  function readTimeout(key: keyof typeof DEFAULT_TIMEOUTS): number {
+    const resolved = options.resolveTimeouts?.()?.[key];
+    return typeof resolved === 'number' && Number.isFinite(resolved) && resolved > 0
+      ? resolved
+      : baseTimeouts[key];
+  }
+  function readAtomicExtensionMs(): number {
+    const resolved = options.resolveTimeouts?.()?.atomicExtensionMs;
+    const raw = typeof resolved === 'number' && Number.isFinite(resolved) && resolved >= 0
+      ? resolved
+      : baseTimeouts.atomicExtensionMs;
+    return raw > 0 ? raw : 0;
+  }
+  function readMaxAtomicExtensions(): number {
+    const resolved = options.resolveTimeouts?.()?.maxAtomicExtensions;
+    const raw = typeof resolved === 'number' && Number.isInteger(resolved) && resolved >= 0
+      ? resolved
+      : baseTimeouts.maxAtomicExtensions;
+    return raw > 0 ? raw : 0;
+  }
+  const timeouts = {
+    get prepareMs() { return readTimeout('prepareMs'); },
+    get startupMs() { return readTimeout('startupMs'); },
+    get pauseMs() { return readTimeout('pauseMs'); },
+    get updateMs() { return readTimeout('updateMs'); },
+    get stopMs() { return readTimeout('stopMs'); },
+    get disposeMs() { return readTimeout('disposeMs'); },
   };
   const leadFrames = options.leadFrames ?? DEFAULT_LEAD_FRAMES;
   const makeGate = options.createGate ?? createSessionGate;
@@ -213,9 +243,16 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
     onTimeout: () => EngineError,
     onReject: () => EngineError,
     onLateSuccess?: (value: T) => void,
+    atomicGrace?: { readonly onExtend?: (newDeadlineMs: number) => void },
   ): Promise<Result<T, EngineError>> {
     return new Promise((resolve) => {
       let settled = false;
+      let effectiveDeadline = context.deadlineMilliseconds;
+      let extensionsUsed = 0;
+      const extensionMs = atomicGrace ? readAtomicExtensionMs() : 0;
+      const maxExtensions = atomicGrace ? readMaxAtomicExtensions() : 0;
+      let timerHandle = 0;
+
       const finish = (result: Result<T, EngineError>) => {
         if (settled) return;
         settled = true;
@@ -224,10 +261,26 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
         resolve(result);
       };
 
-      const remaining = Math.max(0, context.deadlineMilliseconds - clock.now());
-      const timerHandle = clock.setTimeout(() => {
+      const onTimer = () => {
+        if (settled) return;
+        if (!context.cancellation.aborted && extensionMs > 0 && extensionsUsed < maxExtensions) {
+          extensionsUsed += 1;
+          effectiveDeadline = clock.now() + extensionMs;
+          // Сначала ставим следующий таймер, чтобы ошибка в пользовательском коллбеке не привела к deadlock.
+          timerHandle = clock.setTimeout(onTimer, extensionMs);
+          atomicGrace?.onExtend?.(effectiveDeadline);
+          try {
+            options.onAtomicBudgetExtended?.(extensionsUsed, extensionMs);
+          } catch {
+            // Изоляция ошибок внешнего наблюдателя продлений.
+          }
+          return;
+        }
         finish({ ok: false, error: onTimeout() });
-      }, remaining);
+      };
+
+      const remaining = Math.max(0, effectiveDeadline - clock.now());
+      timerHandle = clock.setTimeout(onTimer, remaining);
 
       const unsubAbort = context.cancellation.onAbort(() => {
         finish({ ok: false, error: { code: 'cancelled' } });
@@ -240,7 +293,10 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
 
       promise.then(
         (value) => {
-          if (settled || context.cancellation.aborted || clock.now() >= context.deadlineMilliseconds) {
+          // Учитываем доступное grace-окно на случай, если promise завершился ровно на границе
+          // clock.now() === effectiveDeadline раньше срабатывания таймера продления.
+          const maxPossibleDeadline = effectiveDeadline + Math.max(0, maxExtensions - extensionsUsed) * extensionMs;
+          if (settled || context.cancellation.aborted || clock.now() >= maxPossibleDeadline) {
             if (!settled) {
               finish({
                 ok: false,
@@ -380,7 +436,7 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       }
     };
 
-    const deadlineAt = clock.now() + timeouts.startupMs;
+    let deadlineAt = clock.now() + timeouts.startupMs;
     const makeStepContext = (): OperationContext => Object.freeze({
       scope: Object.freeze({
         generation: opGeneration,
@@ -440,18 +496,25 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
       // 2. Параллельное arm обоих выходов с проверкой ACK.
       const audioArmCtx = makeStepContext();
       const graphicsArmCtx = makeStepContext();
+      const extendStartDeadline = (newDeadlineMs: number) => {
+        if (newDeadlineMs > deadlineAt) deadlineAt = newDeadlineMs;
+      };
       const [audioAckRes, graphicsAckRes] = await Promise.all([
         raceWithBudget(
           preparedAudio.arm(sessionStart, audioArmCtx),
           audioArmCtx,
           () => ({ code: 'startup-timeout' }),
           () => ({ code: 'subsystem-failed', subsystem: 'audio', recoverable: true }),
+          undefined,
+          { onExtend: extendStartDeadline },
         ),
         raceWithBudget(
           preparedGraphics.arm(sessionStart, graphicsArmCtx),
           graphicsArmCtx,
           () => ({ code: 'startup-timeout' }),
           () => ({ code: 'subsystem-failed', subsystem: 'graphics', recoverable: true }),
+          undefined,
+          { onExtend: extendStartDeadline },
         ),
       ]);
 
@@ -493,6 +556,8 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
           decisionCtx,
           () => ({ code: 'startup-timeout' }),
           () => ({ code: 'subsystem-failed', subsystem: 'audio', recoverable: true }),
+          undefined,
+          { onExtend: extendStartDeadline },
         );
         if (!decisionRes.ok) {
           abortLaunch();
@@ -767,12 +832,16 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
             gCtx,
             () => ({ code: 'update-timeout' }),
             () => ({ code: 'subsystem-failed', subsystem: 'graphics', recoverable: true }),
+            undefined,
+            {},
           ),
           raceWithBudget(
             preparedAudio.stageParameters(update, aCtx),
             aCtx,
             () => ({ code: 'update-timeout' }),
             () => ({ code: 'subsystem-failed', subsystem: 'audio', recoverable: true }),
+            undefined,
+            {},
           ),
         ]);
 
@@ -813,6 +882,8 @@ export function createRuntimeLifecycle(options: RuntimeOptions): RuntimeLifecycl
             decisionCtx,
             () => ({ code: 'update-timeout' }),
             () => ({ code: 'subsystem-failed', subsystem: 'audio', recoverable: true }),
+            undefined,
+            {},
           );
           if (!decisionRes.ok) {
             coordinator.cancelCandidate(sequence);

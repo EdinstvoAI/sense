@@ -42,11 +42,11 @@
 
 ## 4. Живой браузерный прогон и предварительные замеры
 
-- **Среда:** macOS, Google Chrome (ANGLE / Metal, `WebKit WebGL`, `MAX_TEXTURE_SIZE = 16384`), 640×360, `sense.graphics.foundation.v1` (GLSL ES 3.00).
+- **Среда:** macOS, Google Chrome (ANGLE / Metal, `WebKit WebGL`, `MAX_TEXTURE_SIZE = 16384`), 960×540, `sense.graphics.foundation.v1` (GLSL ES 3.00 — многослойные domain-warped шёлковые вуали с хроматической дисперсией и акварельным зерном).
 - **Результаты замеров:**
-  - Предварительная компиляция и линковка шейдера: **31.3 мс**.
-  - Отрисовано 60 живых кадров с динамической интерполяцией параметров (`energy: 0.25 → 0.85`, `warmth: 0.20 → 0.85`): **p50 < 1 мс**, **p95 < 1 мс** (`gl.finish()`).
-  - Потеря и восстановление контекста (`WEBGL_lose_context` → `webglcontextlost` → `webglcontextrestored` → перекомпиляция и рендер): **PASS** (`centerPixelBefore: [243, 165, 192, 255]`, `centerPixelAfterRecovery: [216, 159, 192, 255]`).
+  - Предварительная компиляция и линковка шейдера: **9.8 мс**.
+  - Отрисовано 60 живых кадров с динамической интерполяцией параметров (`energy: 0.35 → 0.85`, `warmth: 0.10 → 0.25`): **p50 < 1 мс**, **p95 < 1 мс** (`gl.finish()`).
+  - Потеря и восстановление контекста (`WEBGL_lose_context` → `webglcontextlost` → `webglcontextrestored` → перекомпиляция и рендер): **PASS** (`centerPixelBefore: [180, 208, 232, 255]`, `centerPixelAfterRecovery: [176, 199, 239, 255]`).
 - **Снимок живого WebGL2-рендера:** ![WebGL2 Foundation Live Frame](assets/graphics-foundation-live.png)
 - **Непроверенное (отнесено к #11):** длительный 30-минутный замер энергопотребления и термостабильности на физических iOS Safari / Android устройствах.
 

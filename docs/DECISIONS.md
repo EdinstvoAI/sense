@@ -138,3 +138,19 @@
   - *Требовать попиксельную идентичность между GPU:* недостижимо из-за различий в драйверах, точности `mediump`/`highp` и сглаживании.
   - *Автоматически сохранять историю сессии в `localStorage`:* противоречит требованию эфемерности и приватности.
 - **Ссылки:** [Issue #8](https://github.com/EdinstvoAI/Edinstvo-Sense/issues/8), [docs/SCENES.md](SCENES.md), `docs/architecture/scenes.test.cjs`.
+
+## ADR-0008 — Фундамент графической подсистемы (WebGL2, адаптивное качество и fallback)
+
+- **Статус:** принято (Issue #9)
+- **Контекст:** движку необходим независимый графический слой `packages/graphics` на WebGL2 / GLSL ES 3.00, совместимый с `GraphicsBackend` из `packages/runtime`, защищённый от недоверенных шейдеров и утечек GPU-ресурсов, способный к ступенчатой деградации и восстановлению контекста.
+- **Решение:**
+  1. Пакет `packages/graphics` зависит строго от `packages/runtime` (проверено AST-графом в `docs/architecture/check.cjs`) и использует структурный интерфейс `WebGL2LikeContext` вместо прямой зависимости от `lib.dom`, что обеспечивает 100% тестируемость в нейтральной среде Node.js и прямую совместимость с браузерным `WebGL2RenderingContext`.
+  2. Введён замкнутый белый список доверенных шейдеров `TRUSTED_SHADER_CATALOG` (со встроенным GLSL ES 3.00 генератором `sense.graphics.foundation.v1`), жёсткие лимиты `GRAPHICS_LIMITS` (`maxShaders`, `maxBuffers`, `maxTextures`, `maxTextureDimension`) и пул/учёт ресурсов в `ResourceManager`.
+  3. Реализована ступенчатая адаптация качества (`high → medium → low`) с гистерезисом и планировщиком кадров (60 / 30 FPS), сохраняющим общую временную модель и синхронизацию звука.
+  4. При отсутствии WebGL2 предусмотрен облегчённый аварийный `createCssFallbackBackend` (при наличии `cssFallbackSurface`) с явным документированием ограничений, либо безопасное завершение `unsupported-device` без выделения ресурсов.
+  5. Обработка `handleContextLost` / `handleContextRestored` уведомляет `Runtime` (`interruption`), сбрасывает невалидные GPU-хэндлы и чисто перекомпилирует конвейер при восстановлении.
+- **Альтернативы:**
+  - *Разрешить передачу произвольного GLSL извне:* создаёт риск DoS компилятора шейдеров и нарушает Security by Design.
+  - *Жёстко завязать `packages/graphics` на `HTMLCanvasElement` / `lib.dom`:* ломает нейтральную компиляцию и усложняет детерминированные fault-injection тесты.
+- **Ограничения и дальнейшие шаги:** 30-минутные замеры энергопотребления и термостабильности на физических iOS Safari / Android устройствах выполняются в #11; полная реализация всех 7 профилей — в следующих задачах.
+- **Ссылки:** [Issue #9](https://github.com/EdinstvoAI/sense/issues/9), [docs/GRAPHICS.md](GRAPHICS.md), `docs/architecture/graphics.test.cjs`.

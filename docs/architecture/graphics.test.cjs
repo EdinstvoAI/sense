@@ -1,0 +1,384 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const {
+  FOUNDATION_SHADER_ID,
+  GRAPHICS_LIMITS,
+  createGraphicsBackend,
+  createQualityController,
+  createResourceManager,
+  createShaderManager,
+  isTrustedShaderProgram,
+  probeGraphicsCapabilities,
+} = require('./.generated/graphics/src/index.js');
+const { createProfileRegistry } = require('./.generated/profiles/src/index.js');
+const { createPublicEngine } = require('./.generated/sdk/src/index.js');
+
+function createMockWebGL2(overrides = {}) {
+  let lost = false;
+  let nextId = 1;
+  const stats = {
+    shadersCreated: 0,
+    shadersDeleted: 0,
+    programsCreated: 0,
+    programsDeleted: 0,
+    buffersCreated: 0,
+    buffersDeleted: 0,
+    texturesCreated: 0,
+    texturesDeleted: 0,
+    vaosCreated: 0,
+    vaosDeleted: 0,
+    drawArraysCalls: 0,
+    lastUniforms: {},
+    lastViewport: null,
+  };
+
+  const gl = {
+    VERTEX_SHADER: 0x8B31,
+    FRAGMENT_SHADER: 0x8B30,
+    COMPILE_STATUS: 0x8B81,
+    LINK_STATUS: 0x8B82,
+    ARRAY_BUFFER: 0x8892,
+    STATIC_DRAW: 0x88E4,
+    FLOAT: 0x1406,
+    TRIANGLES: 0x0004,
+    COLOR_BUFFER_BIT: 0x4000,
+    TEXTURE_2D: 0x0DE1,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    MAX_TEXTURE_SIZE: 0x0D33,
+    MAX_FRAGMENT_UNIFORM_VECTORS: 0x8DFD,
+
+    createShader(type) {
+      stats.shadersCreated += 1;
+      return { id: nextId++, type };
+    },
+    shaderSource() {},
+    compileShader() {},
+    getShaderParameter(shader) {
+      if (overrides.failFragmentCompile && shader.type === 0x8B30) return false;
+      return true;
+    },
+    getShaderInfoLog() { return ''; },
+    deleteShader() { stats.shadersDeleted += 1; },
+
+    createProgram() {
+      stats.programsCreated += 1;
+      return { id: nextId++ };
+    },
+    attachShader() {},
+    linkProgram() {},
+    getProgramParameter() {
+      if (overrides.failProgramLink) return false;
+      return true;
+    },
+    getProgramInfoLog() { return ''; },
+    deleteProgram() { stats.programsDeleted += 1; },
+    useProgram() {},
+
+    getUniformLocation(_program, name) { return { name }; },
+    uniform1f(loc, v0) { if (loc) stats.lastUniforms[loc.name] = v0; },
+    uniform2f(loc, v0, v1) { if (loc) stats.lastUniforms[loc.name] = [v0, v1]; },
+    uniform4f(loc, v0, v1, v2, v3) { if (loc) stats.lastUniforms[loc.name] = [v0, v1, v2, v3]; },
+
+    createBuffer() { stats.buffersCreated += 1; return { id: nextId++ }; },
+    bindBuffer() {},
+    bufferData() {},
+    deleteBuffer() { stats.buffersDeleted += 1; },
+
+    createTexture() { stats.texturesCreated += 1; return { id: nextId++ }; },
+    bindTexture() {},
+    deleteTexture() { stats.texturesDeleted += 1; },
+
+    createVertexArray() { stats.vaosCreated += 1; return { id: nextId++ }; },
+    bindVertexArray() {},
+    enableVertexAttribArray() {},
+    vertexAttribPointer() {},
+    deleteVertexArray() { stats.vaosDeleted += 1; },
+
+    viewport(x, y, w, h) { stats.lastViewport = { x, y, w, h }; },
+    clearColor() {},
+    clear() {},
+    drawArrays() { stats.drawArraysCalls += 1; },
+    isContextLost() { return lost; },
+    getParameter(pname) {
+      if (pname === 0x0D33) return overrides.maxTextureSize ?? 4096;
+      if (pname === 0x8DFD) return overrides.maxFragmentUniformVectors ?? 256;
+      return 0;
+    },
+  };
+
+  return {
+    gl,
+    stats,
+    setLost(value) { lost = value; },
+  };
+}
+
+function createFakeClock() {
+  let nowMs = 1000;
+  let nextId = 1;
+  const timers = new Map();
+  return {
+    now: () => nowMs,
+    setTimeout(callback, delayMs) {
+      const id = nextId++;
+      timers.set(id, { at: nowMs + Math.max(0, delayMs), callback });
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+  };
+}
+
+function createParams(energy = 0.4) {
+  return {
+    energy,
+    valence: 0.55,
+    tension: 0.25,
+    warmth: 0.65,
+    depth: 0.6,
+    density: 0.5,
+    organic: 0.55,
+    motion: 0.45,
+    complexity: 0.5,
+    rhythm: 0.4,
+    variation: 0.2,
+  };
+}
+
+function createScene(energy = 0.4) {
+  return {
+    version: 1,
+    seed: 2026,
+    context: { version: 1, profile: 'fluid', parameters: createParams(energy) },
+  };
+}
+
+test('Менеджер шейдеров: белый список доверенных программ, очистка при ошибках и полное освобождение', () => {
+  assert.equal(isTrustedShaderProgram(FOUNDATION_SHADER_ID), true);
+  assert.equal(isTrustedShaderProgram('evil.untrusted.glsl'), false);
+
+  const mock = createMockWebGL2();
+  const manager = createShaderManager(mock.gl);
+
+  // Недоверенный programId отклоняется без создания GPU-объектов.
+  const denied = manager.precompile('evil.untrusted.glsl');
+  assert.deepEqual(denied, {
+    ok: false,
+    error: { code: 'profile-program-unavailable', output: 'graphics', programId: 'evil.untrusted.glsl' },
+  });
+  assert.equal(mock.stats.shadersCreated, 0);
+
+  // Предварительная компиляция и кэширование доверенного шейдера.
+  const first = manager.precompile(FOUNDATION_SHADER_ID);
+  const second = manager.precompile(FOUNDATION_SHADER_ID);
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  assert.equal(first.value, second.value);
+  assert.equal(manager.activeCount(), 1);
+  // Промежуточные vertex/fragment шейдеры освобождены сразу после линковки.
+  assert.equal(mock.stats.shadersCreated, 2);
+  assert.equal(mock.stats.shadersDeleted, 2);
+
+  manager.disposeAll();
+  assert.equal(manager.activeCount(), 0);
+  assert.equal(mock.stats.programsDeleted, mock.stats.programsCreated);
+
+  // Ошибка компиляции фрагментного шейдера не оставляет висячий vertex-шейдер.
+  const failCompile = createMockWebGL2({ failFragmentCompile: true });
+  const m2 = createShaderManager(failCompile.gl);
+  assert.equal(m2.precompile(FOUNDATION_SHADER_ID).ok, false);
+  assert.equal(failCompile.stats.shadersCreated, failCompile.stats.shadersDeleted);
+  assert.equal(m2.activeCount(), 0);
+
+  // Ошибка линковки программы удаляет программу и оба шейдера.
+  const failLink = createMockWebGL2({ failProgramLink: true });
+  const m3 = createShaderManager(failLink.gl);
+  assert.equal(m3.precompile(FOUNDATION_SHADER_ID).ok, false);
+  assert.equal(failLink.stats.shadersCreated, failLink.stats.shadersDeleted);
+  assert.equal(failLink.stats.programsCreated, failLink.stats.programsDeleted);
+});
+
+test('Менеджер GPU-ресурсов: переиспользование, жёсткие лимиты и нулевой остаток после disposeAll', () => {
+  const mock = createMockWebGL2();
+  const rm = createResourceManager(mock.gl);
+
+  // Переиспользование буфера по ключу не создаёт дубликат GPU-буфера.
+  const b1 = rm.acquireBuffer('quad', new Float32Array([0, 1]));
+  const b2 = rm.acquireBuffer('quad', new Float32Array([1, 2]));
+  assert.equal(b1.ok, true);
+  assert.equal(b2.ok, true);
+  assert.equal(b1.value, b2.value);
+  assert.equal(mock.stats.buffersCreated, 1);
+
+  // Превышение лимита размера текстуры (> maxTextureDimension) отклоняется до создания.
+  assert.deepEqual(rm.acquireTexture('huge', GRAPHICS_LIMITS.maxTextureDimension + 1, 64), {
+    ok: false,
+    error: { code: 'capacity-exceeded' },
+  });
+  assert.equal(mock.stats.texturesCreated, 0);
+
+  // Превышение лимита количества текстур (> maxTextures) отклоняется.
+  for (let i = 0; i < GRAPHICS_LIMITS.maxTextures; i += 1) {
+    assert.equal(rm.acquireTexture(`t${i}`, 64, 64).ok, true);
+  }
+  assert.deepEqual(rm.acquireTexture('overflow', 64, 64), {
+    ok: false,
+    error: { code: 'capacity-exceeded' },
+  });
+
+  // Полное освобождение всех ресурсов.
+  rm.disposeAll();
+  assert.deepEqual(rm.counts(), { buffers: 0, textures: 0, vaos: 0 });
+  assert.equal(mock.stats.buffersDeleted, mock.stats.buffersCreated);
+  assert.equal(mock.stats.texturesDeleted, mock.stats.texturesCreated);
+});
+
+test('Контроллер адаптивного качества: ступенчатая деградация с гистерезисом и планировщик 30 FPS', () => {
+  const mock = createMockWebGL2({ maxTextureSize: 4096, maxFragmentUniformVectors: 256 });
+  const caps = probeGraphicsCapabilities(mock.gl, { devicePixelRatio: 2 });
+  assert.equal(caps.webgl2, true);
+
+  const qc = createQualityController({ capabilities: caps, degradeAfterFrames: 3, recoverAfterFrames: 4 });
+  assert.equal(qc.profile().tier, 'high');
+  assert.equal(qc.profile().complexityTier, 2);
+
+  // 3 тяжёлых кадра -> ступень medium.
+  for (let i = 0; i < 3; i += 1) qc.recordFrameDuration(28);
+  assert.equal(qc.profile().tier, 'medium');
+  assert.equal(qc.profile().complexityTier, 1);
+
+  // Ещё 3 тяжёлых кадра -> ступень low (30 FPS, масштаб 0.5).
+  for (let i = 0; i < 3; i += 1) qc.recordFrameDuration(32);
+  assert.equal(qc.profile().tier, 'low');
+  assert.equal(qc.profile().targetFps, 30);
+  assert.equal(qc.profile().resolutionScale, 0.5);
+
+  // Планировщик кадров при 30 FPS (шаг ~33.3 мс) пропускает кадр через 16 мс и рисует через 34 мс.
+  assert.equal(qc.shouldRenderFrame(1.0), true);
+  assert.equal(qc.shouldRenderFrame(1.016), false);
+  assert.equal(qc.shouldRenderFrame(1.034), true);
+
+  // 4 лёгких кадра -> восстановление на ступень выше (medium).
+  for (let i = 0; i < 4; i += 1) qc.recordFrameDuration(10);
+  assert.equal(qc.profile().tier, 'medium');
+});
+
+test('Fallback при отсутствии WebGL2: CSS-fallback сохраняет семантику и очищает стили, а без fallback возвращается unsupported-device', async () => {
+  // Без WebGL2 и без fallback -> безопасный отказ unsupported-device.
+  const noBackend = createGraphicsBackend({ gl: null });
+  const unsupported = await noBackend.prepare(
+    { profileId: 'fluid', revision: 1, programId: FOUNDATION_SHADER_ID },
+    { scope: { generation: 1, operationId: 1, clockRevision: null }, deadlineMilliseconds: 5000, cancellation: { aborted: false, onAbort: () => () => {} } },
+    () => {},
+  );
+  assert.deepEqual(unsupported, { ok: false, error: { code: 'unsupported-device' } });
+
+  // С CSS-fallback -> работает через общий контракт GraphicsBackend.
+  const styles = new Map();
+  const surface = {
+    setStyle(k, v) { styles.set(k, v); },
+    clear() { styles.clear(); },
+  };
+  const cssBackend = createGraphicsBackend({ gl: null, cssFallbackSurface: surface });
+  assert.equal(cssBackend.telemetry().backendKind, 'css-fallback');
+
+  const prep = await cssBackend.prepare(
+    { profileId: 'fluid', revision: 1, programId: FOUNDATION_SHADER_ID },
+    { scope: { generation: 1, operationId: 1, clockRevision: null }, deadlineMilliseconds: 5000, cancellation: { aborted: false, onAbort: () => () => {} } },
+    () => {},
+  );
+  assert.equal(prep.ok, true);
+  await prep.value.arm(
+    { clock: { revision: 1, anchorFrame: 0, anchorPosition: 0, sampleRate: 48000 }, profile: { profileId: 'fluid', revision: 1, seed: 1, graphics: { profileId: 'fluid', revision: 1, programId: FOUNDATION_SHADER_ID }, audio: { profileId: 'fluid', revision: 1, programId: 'a' } }, firstAudioFrame: 0, initialParameters: createParams(0.6), gate: null },
+    { scope: { generation: 1, operationId: 2, clockRevision: 1 }, deadlineMilliseconds: 5000, cancellation: { aborted: false, onAbort: () => () => {} } },
+  );
+  assert.deepEqual(prep.value.draw(0.5), { ok: true, value: undefined });
+  assert.ok(styles.get('background').includes('radial-gradient'));
+
+  await prep.value.dispose({ scope: { generation: 1, operationId: 3, clockRevision: 1 }, deadlineMilliseconds: 5000, cancellation: { aborted: false, onAbort: () => () => {} } });
+  assert.equal(styles.size, 0);
+});
+
+test('Интеграция WebGL2 backend с PublicEngine: динамические параметры, потеря/восстановление контекста и полное освобождение ресурсов', async () => {
+  const mock = createMockWebGL2();
+  let frameClock = 0;
+  const graphicsBackend = createGraphicsBackend({
+    gl: mock.gl,
+    width: 800,
+    height: 600,
+    devicePixelRatio: 1,
+    nowMs: () => { frameClock += 4; return frameClock; },
+  });
+
+  const registry = createProfileRegistry({
+    graphics: (id) => isTrustedShaderProgram(id),
+    audio: (id) => id === 'test.audio.v1',
+  });
+  registry.register({
+    id: 'fluid',
+    revision: 1,
+    programs: { graphics: FOUNDATION_SHADER_ID, audio: 'test.audio.v1' },
+    sample: () => ({ centerX: 0, centerY: 0, spread: 0.5, depth: 0.5, activity: 0.5, pulse: 0.5 }),
+  });
+
+  const audioBackend = {
+    async prepare() {
+      return {
+        ok: true,
+        value: {
+          output: 'audio',
+          async activate() { return { ok: true, value: undefined }; },
+          anchor() { return { ok: true, value: { frame: 0, sampleRate: 48000, monotonicMilliseconds: 0 } }; },
+          silence() {},
+          async arm(start, ctx) {
+            return { ok: true, value: { output: 'audio', scope: ctx.scope, firstAudioFrame: start.firstAudioFrame } };
+          },
+          async stageParameters(update, ctx) {
+            return { ok: true, value: { output: 'audio', scope: ctx.scope, sequence: update.sequence, firstAudioFrame: update.firstAudioFrame } };
+          },
+          async pause() { return { ok: true, value: undefined }; },
+          async dispose() {},
+        },
+      };
+    },
+  };
+
+  const created = createPublicEngine({
+    registry,
+    graphics: graphicsBackend,
+    audio: audioBackend,
+    clock: createFakeClock(),
+  });
+  assert.equal(created.ok, true);
+  const engine = created.value;
+
+  assert.deepEqual(await engine.prepare(createScene(0.3)), { ok: true, value: undefined });
+  assert.equal(graphicsBackend.telemetry().activeShaders, 1);
+  assert.equal(graphicsBackend.telemetry().activeBuffers, 1);
+  assert.equal(graphicsBackend.telemetry().activeVaos, 1);
+
+  assert.deepEqual(await engine.start(), { ok: true, value: undefined });
+  assert.deepEqual(await engine.updateParameters(createParams(0.8)), { ok: true, value: undefined });
+
+  // Потеря контекста WebGL2 переводит движок в interrupted и очищает невалидные хэндлы.
+  mock.setLost(true);
+  graphicsBackend.handleContextLost();
+  assert.equal(engine.snapshot().state, 'interrupted');
+  assert.equal(graphicsBackend.telemetry().contextLosses, 1);
+  assert.equal(graphicsBackend.telemetry().activeShaders, 0);
+
+  // Восстановление контекста перекомпилирует шейдер и пересоздаёт VAO/VBO, затем resume возвращает running.
+  mock.setLost(false);
+  assert.deepEqual(graphicsBackend.handleContextRestored(), { ok: true, value: undefined });
+  assert.equal(graphicsBackend.telemetry().contextRecoveries, 1);
+  assert.equal(graphicsBackend.telemetry().activeShaders, 1);
+  assert.deepEqual(await engine.resume(), { ok: true, value: undefined });
+  assert.equal(engine.snapshot().state, 'running');
+
+  // Полное освобождение ресурсов при dispose().
+  assert.deepEqual(await engine.dispose(), { ok: true, value: undefined });
+  assert.equal(graphicsBackend.telemetry().activeShaders, 0);
+  assert.equal(graphicsBackend.telemetry().activeBuffers, 0);
+  assert.equal(graphicsBackend.telemetry().activeVaos, 0);
+});

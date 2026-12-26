@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/EdinstvoAI/sense/actions"><img src="https://img.shields.io/github/actions/workflow/status/EdinstvoAI/sense/architecture.yml?branch=dev&label=CI%20%28dev%29" alt="CI status"></a>
+  <a href="https://github.com/EdinstvoAI/sense/actions"><img src="https://img.shields.io/github/actions/workflow/status/EdinstvoAI/sense/architecture.yml?branch=prod&label=CI" alt="CI status"></a>
   <a href="https://github.com/EdinstvoAI/sense/issues"><img src="https://img.shields.io/github/issues/EdinstvoAI/sense" alt="Open Issues"></a>
   <img src="https://img.shields.io/badge/TypeScript-strict-3178C6" alt="TypeScript strict">
   <img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs Welcome">
@@ -184,9 +184,11 @@ npm --prefix docs/architecture test
 
 ## Как контрибьютить
 
-Мы рады помощи! Перед началом работы ознакомьтесь с [AGENTS.md](AGENTS.md) (Definition of Done) и [docs/GIT.md](docs/GIT.md):
+Мы рады помощи! Перед началом работы **обязательно** ознакомьтесь с [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) (Definition of Done), [SECURITY.md](SECURITY.md) и [docs/GIT.md](docs/GIT.md):
 
-1. **Ветка и PR:** создавайте ветку от `dev` (`feature/<name>` или `fix/<name>`) и открывайте Pull Request в **`dev`** (не в `prod`).
+> **Политика для сторонних AI-агентов:** автоматические PR от чужих AI-агентов и несогласованные правки `.md`-документации / `.github/**` запрещены и блокируются CI (`pr-guard.yml`). Сторонние агенты могут участвовать только в обсуждении задач в [Issues](https://github.com/EdinstvoAI/sense/issues).
+
+1. **Ветка и PR:** создавайте ветку от `dev` (`feature/<name>` или `fix/<name>`) и открывайте Pull Request в **`dev`** (PR в `prod` от внешних авторов блокируются автоматически).
 2. **Коммиты:** заголовок на английском в формате `<Feature|Fix> <Module> / <Imperative title>`, тело коммита и названия тестов — на русском (см. [docs/GIT.md](docs/GIT.md)).
 3. **Тесты обязательны:** новые и изменённые функции покрываются независимыми unit/regression-тестами (включая негативные сценарии) одновременно с кодом. Перед PR прогоните `npm --prefix docs/architecture test`.
 4. **Графика и звук:** любые изменения в графике или звуке требуют живого браузерного прогона и записи работы со звуком (см. [Definition of Done](AGENTS.md#definition-of-done)).

@@ -1,0 +1,13 @@
+# Владелец репозитория утверждает все изменения.
+* @sharyzadizain
+
+# Критические файлы, документация, правила агентов и CI требуют обязательного ревью владельца.
+*.md @sharyzadizain
+docs/** @sharyzadizain
+.github/** @sharyzadizain
+AGENTS.md @sharyzadizain
+CLAUDE.md @sharyzadizain
+packages/core/** @sharyzadizain
+packages/runtime/** @sharyzadizain
+packages/sdk/** @sharyzadizain
+packages/scenes/** @sharyzadizain

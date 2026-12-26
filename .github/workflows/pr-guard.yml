@@ -1,0 +1,59 @@
+name: PR Policy Guard
+
+on:
+  pull_request:
+    branches: [dev, prod]
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: Enforce PR target branch and protected files
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check target branch and protected paths for external PRs
+        env:
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          echo "Author: $PR_AUTHOR | Base: $BASE_REF"
+
+          # Владелец репозитория может выполнять релизные слияния в prod и править системные файлы.
+          if [ "$PR_AUTHOR" = "sharyzadizain" ]; then
+            echo "Owner PR — policy guard passed."
+            exit 0
+          fi
+
+          # 1. Внешние PR запрещено направлять в prod.
+          if [ "$BASE_REF" = "prod" ]; then
+            echo "::error::Внешние Pull Requests должны направляться в ветку 'dev', а не в 'prod'. См. CONTRIBUTING.md."
+            exit 1
+          fi
+
+          # 2. Проверка на несогласованные правки защищённых системных файлов и markdown-документации.
+          CHANGED_FILES=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+          echo "Changed files:"
+          echo "$CHANGED_FILES"
+
+          VIOLATION=0
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              .github/*|AGENTS.md|CLAUDE.md|CONTRIBUTING.md|SECURITY.md|README.md|PRODUCT.md|ARCHITECTURE.md|docs/*.md|docs/**/*.md)
+                echo "::error::Файл '$file' защищён политикой репозитория (CONTRIBUTING.md / AGENTS.md). Внешние PR и сторонние AI-агенты не могут изменять системные файлы и документацию без явного согласования владельца."
+                VIOLATION=1
+                ;;
+            esac
+          done <<< "$CHANGED_FILES"
+
+          if [ "$VIOLATION" -ne 0 ]; then
+            exit 1
+          fi

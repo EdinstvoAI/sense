@@ -1,0 +1,18 @@
+export type {
+  CompiledShaderProgram,
+  CssFallbackBackendOptions,
+  CssFallbackSurface,
+  GraphicsBackendKind,
+  GraphicsBackendOptions,
+  GraphicsCapabilities,
+  GraphicsTelemetry,
+  ManagedGraphicsBackend,
+  QualityController,
+  QualityProfile,
+  QualityTier,
+  ResourceCounts,
+  ResourceManager,
+  ShaderManager,
+  TrustedShaderSource,
+  WebGL2LikeContext,
+} from '../../../packages/graphics/src/index.js';

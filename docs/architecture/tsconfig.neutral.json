@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "target": "ES2022",
+    "module": "NodeNext",
+    "lib": ["ES2022"],
+    "types": []
+  },
+  "files": [
+    "contracts/core.ts",
+    "contracts/parameters.ts",
+    "contracts/scenes.ts",
+    "contracts/profiles.ts",
+    "contracts/runtime.ts"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "studio": ["sdk"],
+  "sdk": ["core", "parameters", "scenes", "profiles", "runtime", "graphics", "audio"],
+  "graphics": ["runtime"],
+  "audio": ["runtime"],
+  "runtime": ["core", "parameters", "scenes", "profiles"],
+  "profiles": ["core", "parameters", "scenes"],
+  "scenes": ["parameters", "core"],
+  "parameters": ["core"],
+  "core": []
+}

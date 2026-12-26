@@ -1,0 +1,122 @@
+import { invalidInput } from '../../core/src/index.js';
+import type { Result } from '../../core/src/index.js';
+import { PARAMETER_NAMES } from '../../parameters/src/index.js';
+import type { ParameterName } from '../../parameters/src/index.js';
+import { migrateScene } from './migrations.js';
+import { SCENE_LIMITS, validateScene } from './schema.js';
+import type { SceneError, SceneV1 } from './schema.js';
+
+const FORBIDDEN_JSON_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Вычисляет размер строки в байтах UTF-8 без зависимостей от Node/DOM.
+ */
+export function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7F) {
+      bytes += 1;
+    } else if (code <= 0x7FF) {
+      bytes += 2;
+    } else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function canonicalizeScene(scene: SceneV1): Record<string, unknown> {
+  const orderedParams: Record<string, number> = {};
+  for (const name of PARAMETER_NAMES) {
+    orderedParams[name] = scene.context.parameters[name];
+  }
+
+  const base: Record<string, unknown> = {
+    version: scene.version,
+    seed: scene.seed,
+    context: {
+      version: scene.context.version,
+      profile: scene.context.profile,
+      parameters: orderedParams,
+    },
+  };
+
+  if (scene.timeline && scene.timeline.length > 0) {
+    base.timeline = scene.timeline.map((kf) => {
+      const orderedKfParams: Record<string, number> = {};
+      for (const name of PARAMETER_NAMES) {
+        const val = kf.parameters[name as ParameterName];
+        if (val !== undefined) {
+          orderedKfParams[name] = val;
+        }
+      }
+      return {
+        atSeconds: kf.atSeconds,
+        transitionSeconds: kf.transitionSeconds,
+        easing: kf.easing,
+        parameters: orderedKfParams,
+      };
+    });
+  }
+
+  return base;
+}
+
+/**
+ * Явный экспорт декларативной конфигурации сцены и seed в канонический JSON.
+ * Не экспортирует временное состояние сессии, технические настройки или ПДн.
+ */
+export function exportScene(input: unknown): Result<string, SceneError> {
+  const validated = validateScene(input, '$');
+  if (!validated.ok) return validated;
+
+  const json = JSON.stringify(canonicalizeScene(validated.value));
+  if (utf8ByteLength(json) > SCENE_LIMITS.maxSerializedBytes) {
+    return invalidInput('$', 'out-of-range');
+  }
+  return { ok: true, value: json };
+}
+
+/**
+ * Безопасный импорт и восстановление декларативной сцены из JSON-строки:
+ * - проверяет лимит размера в байтах UTF-8 до JSON.parse,
+ * - отклоняет повреждённый JSON и ключи prototype pollution (__proto__, constructor, prototype),
+ * - применяет миграции (v0 -> v1) и строгую валидацию схемы,
+ * - возвращает рекурсивно замороженный SceneV1.
+ */
+export function importScene(serialized: unknown): Result<SceneV1, SceneError> {
+  if (typeof serialized !== 'string') {
+    return invalidInput('$', 'invalid-property');
+  }
+  if (serialized.length === 0 || utf8ByteLength(serialized) > SCENE_LIMITS.maxSerializedBytes) {
+    return invalidInput('$', 'out-of-range');
+  }
+
+  let parsed: unknown;
+  let forbiddenKey: string | null = null;
+  try {
+    parsed = JSON.parse(serialized, (key, value: unknown) => {
+      if (key !== '' && FORBIDDEN_JSON_KEYS.has(key)) {
+        forbiddenKey = key;
+      }
+      return value;
+    });
+  } catch {
+    return invalidInput('$', 'unreadable-record');
+  }
+
+  if (forbiddenKey !== null) {
+    return invalidInput(`$[${JSON.stringify(forbiddenKey)}]`, 'unexpected-field');
+  }
+
+  return migrateScene(parsed, '$');
+}

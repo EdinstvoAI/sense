@@ -15,7 +15,7 @@ const allowedDependencies = new Map([
   ['studio', ['sdk']],
 ]);
 
-const sourceBackedContracts = new Set(['core', 'parameters', 'scenes', 'profiles', 'runtime', 'sdk']);
+const sourceBackedContracts = new Set(['core', 'parameters', 'scenes', 'profiles', 'runtime', 'graphics', 'sdk']);
 const packagesDirectory = resolve(__dirname, '../..', 'packages');
 
 function hasReferences(file) {

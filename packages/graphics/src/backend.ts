@@ -1,9 +1,15 @@
-import { createCssFallbackBackend, interpolateParametersAt } from './fallback.js';
+import { createCssFallbackBackend, interpolateParametersAt, resolveVisualComposition } from './fallback.js';
 import type { ManagedGraphicsBackend } from './fallback.js';
 import { createQualityController, probeGraphicsCapabilities } from './quality.js';
 import { createResourceManager } from './resources.js';
 import { FOUNDATION_SHADER_ID, TRUSTED_SHADER_CATALOG, createShaderManager } from './shaders.js';
 import type { CompiledShaderProgram, TrustedShaderSource } from './shaders.js';
+import {
+  DEFAULT_VISUAL_COMPOSITION,
+  VISUAL_BACKGROUND_IDS,
+  VISUAL_MOTIF_IDS,
+  VISUAL_OPTICS_IDS,
+} from './types.js';
 import type {
   AdapterNotice,
   CssFallbackSurface,
@@ -19,6 +25,7 @@ import type {
   SemanticParameters,
   SessionSeconds,
   SessionStart,
+  VisualComposition,
   WebGL2LikeContext,
 } from './types.js';
 
@@ -28,6 +35,7 @@ export interface GraphicsBackendOptions {
   readonly height?: number;
   readonly devicePixelRatio?: number;
   readonly reducedMotion?: boolean;
+  readonly composition?: Partial<VisualComposition>;
   readonly cssFallbackSurface?: CssFallbackSurface;
   readonly shaderCatalog?: Readonly<Record<string, TrustedShaderSource>>;
   readonly nowMs?: () => number;
@@ -62,8 +70,11 @@ export function createGraphicsBackend(options: GraphicsBackendOptions): ManagedG
       return createCssFallbackBackend({
         surface: cssFallbackSurface,
         reducedMotion: options.reducedMotion,
+        composition: options.composition,
       });
     }
+    const fallbackCompRes = resolveVisualComposition(DEFAULT_VISUAL_COMPOSITION, options.composition);
+    const fallbackComp = fallbackCompRes.ok ? fallbackCompRes.value : DEFAULT_VISUAL_COMPOSITION;
     return {
       async prepare() {
         return { ok: false, error: { code: 'unsupported-device' } };
@@ -72,6 +83,9 @@ export function createGraphicsBackend(options: GraphicsBackendOptions): ManagedG
         return Object.freeze({
           backendKind: 'webgl2',
           qualityTier: 'low',
+          composition: fallbackComp,
+          viewportWidth: Math.max(1, Math.floor(options.width ?? 640)),
+          viewportHeight: Math.max(1, Math.floor(options.height ?? 360)),
           resolutionScale: 0.5,
           targetFps: 30,
           complexityTier: 0,
@@ -85,6 +99,12 @@ export function createGraphicsBackend(options: GraphicsBackendOptions): ManagedG
           contextRecoveries: 0,
           lastFrameMs: 0,
         });
+      },
+      setComposition(): Result<void, EngineError> {
+        return { ok: false, error: { code: 'unsupported-device' } };
+      },
+      setViewport(): Result<void, EngineError> {
+        return { ok: false, error: { code: 'unsupported-device' } };
       },
       handleContextLost(): void {},
       handleContextRestored(): Result<void, EngineError> {
@@ -107,9 +127,13 @@ export function createGraphicsBackend(options: GraphicsBackendOptions): ManagedG
   });
   const nowMs = options.nowMs ?? (() => 0);
 
-  const logicalWidth = Math.max(1, Math.floor(options.width ?? 640));
-  const logicalHeight = Math.max(1, Math.floor(options.height ?? 360));
+  let logicalWidth = Math.max(1, Math.floor(options.width ?? 640));
+  let logicalHeight = Math.max(1, Math.floor(options.height ?? 360));
 
+  let composition: VisualComposition = (() => {
+    const init = resolveVisualComposition(DEFAULT_VISUAL_COMPOSITION, options.composition);
+    return init.ok ? init.value : DEFAULT_VISUAL_COMPOSITION;
+  })();
   let activeProgramId: string | null = null;
   let activeCompiled: CompiledShaderProgram | null = null;
   let activeVao: unknown = null;
@@ -272,6 +296,12 @@ export function createGraphicsBackend(options: GraphicsBackendOptions): ManagedG
           gl.uniform4f(u.u_sem0, p.energy, p.valence, p.tension, p.warmth);
           gl.uniform4f(u.u_sem1, p.depth, p.density, p.organic, p.motion);
           gl.uniform4f(u.u_sem2, p.complexity, p.rhythm, p.variation, 0);
+          if (u.u_layers !== undefined && u.u_layers !== null) {
+            const bgIdx = Math.max(0, VISUAL_BACKGROUND_IDS.indexOf(composition.background));
+            const motifIdx = Math.max(0, VISUAL_MOTIF_IDS.indexOf(composition.motif));
+            const opticsIdx = Math.max(0, VISUAL_OPTICS_IDS.indexOf(composition.optics));
+            gl.uniform4f(u.u_layers, bgIdx, motifIdx, opticsIdx, composition.motifCount);
+          }
 
           gl.bindVertexArray(activeVao);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
@@ -302,12 +332,35 @@ export function createGraphicsBackend(options: GraphicsBackendOptions): ManagedG
       return { ok: true, value: prepared };
     },
 
+    setComposition(patch: Partial<VisualComposition>): Result<void, EngineError> {
+      const next = resolveVisualComposition(composition, patch);
+      if (!next.ok) return next;
+      composition = next.value;
+      return { ok: true, value: undefined };
+    },
+
+    setViewport(width: number, height: number): Result<void, EngineError> {
+      if (
+        typeof width !== 'number' || typeof height !== 'number'
+        || !Number.isFinite(width) || !Number.isFinite(height)
+        || width < 1 || height < 1 || width > 16_384 || height > 16_384
+      ) {
+        return { ok: false, error: { code: 'invalid-state' } };
+      }
+      logicalWidth = Math.floor(width);
+      logicalHeight = Math.floor(height);
+      return { ok: true, value: undefined };
+    },
+
     telemetry(): GraphicsTelemetry {
       const prof = quality.profile();
       const resCounts = resourceManager.counts();
       return Object.freeze({
         backendKind: 'webgl2',
         qualityTier: prof.tier,
+        composition,
+        viewportWidth: logicalWidth,
+        viewportHeight: logicalHeight,
         resolutionScale: prof.resolutionScale,
         targetFps: prof.targetFps,
         complexityTier: prof.complexityTier,

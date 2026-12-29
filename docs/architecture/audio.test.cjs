@@ -519,3 +519,75 @@ test('медитативный профиль не зацикливается к
   const spread = Math.max(...secRms.slice(1)) - Math.min(...secRms.slice(1));
   assert.ok(spread > 0.0005, `огибающая слишком статична/зациклена: ${secRms.join(', ')}`);
 });
+
+test('5 процедурных инструментов (felt-piano, singing-bowl, kalimba-water, warm-strings, rain-wind) различимы, безопасны и переключаются', () => {
+  const {
+    AUDIO_INSTRUMENT_IDS,
+    AUDIO_INSTRUMENT_PROFILES,
+  } = require('./.generated/audio/src/index.js');
+
+  assert.equal(AUDIO_INSTRUMENT_IDS.length, 5);
+  const quality = createAudioQualityController({ sampleRate: 48000 }).profile();
+  const outL = new Float32Array(128);
+  const outR = new Float32Array(128);
+
+  const signatures = new Map();
+  for (const id of AUDIO_INSTRUMENT_IDS) {
+    assert.ok(AUDIO_INSTRUMENT_PROFILES[id], `отсутствует профиль инструмента ${id}`);
+    const procA = createSenseAudioProcessor(FOUNDATION_AUDIO_PROGRAM_ID, 48000, 777, id);
+    const procB = createSenseAudioProcessor(FOUNDATION_AUDIO_PROGRAM_ID, 48000, 777, id);
+    assert.equal(procA.instrument(), id);
+
+    let sumSq = 0;
+    let sumDiff = 0;
+    let peak = 0;
+    let sampleSum = 0;
+    for (let b = 0; b < 300; b += 1) {
+      const ok = procA.processBlock(outL, outR, 128, DEFAULT_PARAMS, quality, 0.8);
+      assert.equal(ok, true);
+      for (let i = 0; i < 128; i += 1) {
+        const s = outL[i];
+        assert.ok(Number.isFinite(s) && Number.isFinite(outR[i]), `обнаружен NaN/Inf для ${id}`);
+        assert.ok(Math.abs(s) <= AUDIO_LIMITS.limiterCeiling + 1e-4, `превышен лимитер для ${id}`);
+        sumSq += s * s;
+        if (i > 0) sumDiff += Math.abs(s - outL[i - 1]);
+        peak = Math.max(peak, Math.abs(s));
+        sampleSum += Math.abs(s) * ((i + 1) / 128);
+      }
+    }
+    const rms = Math.sqrt(sumSq / (300 * 128));
+    assert.ok(rms > 0.005, `инструмент ${id} слишком тихий (rms=${rms})`);
+    signatures.set(id, { rms, avgDiff: sumDiff / (300 * 128), peak, sampleSum });
+
+    // Проверка детерминизма по seed для каждого инструмента.
+    const checkL = new Float32Array(128);
+    const checkR = new Float32Array(128);
+    const refL = new Float32Array(128);
+    const refR = new Float32Array(128);
+    procA.reset(777);
+    procB.reset(777);
+    procA.processBlock(refL, refR, 128, DEFAULT_PARAMS, quality, 0.8);
+    procB.processBlock(checkL, checkR, 128, DEFAULT_PARAMS, quality, 0.8);
+    assert.deepEqual(refL, checkL);
+  }
+
+  // Все 5 инструментов должны давать попарно различимую сигнатуру звучания.
+  for (let i = 0; i < AUDIO_INSTRUMENT_IDS.length; i += 1) {
+    for (let j = i + 1; j < AUDIO_INSTRUMENT_IDS.length; j += 1) {
+      const a = signatures.get(AUDIO_INSTRUMENT_IDS[i]);
+      const b = signatures.get(AUDIO_INSTRUMENT_IDS[j]);
+      const delta = Math.abs(a.sampleSum - b.sampleSum) + Math.abs(a.avgDiff - b.avgDiff) * 1000;
+      assert.ok(delta > 0.01, `инструменты ${AUDIO_INSTRUMENT_IDS[i]} и ${AUDIO_INSTRUMENT_IDS[j]} неразличимы`);
+    }
+  }
+
+  // Переключение инструмента в AudioBackend и негативный тест на неизвестный инструмент.
+  const { ctx } = createMockAudioContext();
+  const backend = createAudioBackend({ context: ctx, instrument: 'singing-bowl' });
+  assert.equal(backend.telemetry().instrument, 'singing-bowl');
+  assert.deepEqual(backend.setInstrument('kalimba-water'), { ok: true, value: undefined });
+  assert.equal(backend.telemetry().instrument, 'kalimba-water');
+  const bad = backend.setInstrument('unknown-synth');
+  assert.equal(bad.ok, false);
+  assert.equal(backend.telemetry().instrument, 'kalimba-water');
+});

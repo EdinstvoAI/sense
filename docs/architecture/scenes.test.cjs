@@ -330,3 +330,66 @@ test('Интеграция с PublicEngine: загрузка сцены с timel
   assert.equal(engine.snapshot().scene, null);
   assert.deepEqual(engine.exportScene(), { ok: false, error: { code: 'invalid-state' } });
 });
+
+test('Композиция конструктора SceneCompositionV1: валидация, экспорт/импорт, сигнатура и негативные сценарии', () => {
+  const {
+    BACKGROUND_LAYER_IDS,
+    MOTIF_LAYER_IDS,
+    OPTICS_LAYER_IDS,
+    INSTRUMENT_IDS,
+    validateSceneComposition,
+  } = require('./.generated/scenes/src/index.js');
+
+  assert.equal(BACKGROUND_LAYER_IDS.length, 4);
+  assert.equal(MOTIF_LAYER_IDS.length, 5);
+  assert.equal(OPTICS_LAYER_IDS.length, 4);
+  assert.equal(INSTRUMENT_IDS.length, 5);
+
+  const comp = {
+    background: 'mist-field',
+    motif: 'optical-mist',
+    optics: 'frosted-bloom',
+    instrument: 'singing-bowl',
+    motifCount: 3,
+  };
+  const validComp = validateSceneComposition(comp);
+  assert.equal(validComp.ok, true);
+  assert.equal(Object.isFrozen(validComp.value), true);
+  assert.equal(validComp.value.motifCount, 3);
+  assert.equal(validateSceneComposition({ ...comp, motifCount: 0 }).ok, false);
+  assert.equal(validateSceneComposition({ ...comp, motifCount: 6 }).ok, false);
+  assert.equal(validateSceneComposition({ ...comp, motifCount: 2.5 }).ok, false);
+
+  // Сцена с composition проходит строгую валидацию, экспортируется и импортируется без потерь.
+  const sceneWithComp = validScene({ composition: comp });
+  const checked = validateScene(sceneWithComp);
+  assert.equal(checked.ok, true);
+  assert.deepEqual(checked.value.composition, comp);
+
+  const exported = exportScene(sceneWithComp);
+  assert.equal(exported.ok, true);
+  const restored = importScene(exported.value);
+  assert.equal(restored.ok, true);
+  assert.deepEqual(restored.value.composition, comp);
+
+  // Изменение любого слоя композиции меняет структурную сигнатуру сцены.
+  const sigA = computeSceneStructuralSignature(checked.value);
+  const otherScene = validateScene(validScene({
+    composition: { ...comp, instrument: 'kalimba-water' },
+  })).value;
+  const sigB = computeSceneStructuralSignature(otherScene);
+  assert.equal(compareSceneSignatures(sigA, sigB, 1e-6), false);
+
+  // Негативные сценарии: неизвестный инструмент/мотив/постороннее поле/аксессор отклоняются.
+  assert.equal(validateSceneComposition({ ...comp, instrument: 'dubstep-bass' }).ok, false);
+  assert.equal(validateSceneComposition({ ...comp, motif: 'custom-glsl' }).ok, false);
+  assert.equal(validateSceneComposition({ ...comp, extra: true }).ok, false);
+  const badGetter = { ...comp };
+  let called = false;
+  Object.defineProperty(badGetter, 'background', {
+    enumerable: true,
+    get() { called = true; return 'silk-veil'; },
+  });
+  assert.equal(validateScene(validScene({ composition: badGetter })).ok, false);
+  assert.equal(called, false);
+});

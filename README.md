@@ -58,11 +58,11 @@ core → parameters → scenes → profiles → runtime → graphics → audio �
 | `packages/profiles` | Registry of 7 generative profiles and parameter influence matrix (77 combinations) | Ready | [docs/PROFILES.md](docs/PROFILES.md), [docs/PARAMETER-MATRIX.md](docs/PARAMETER-MATRIX.md) |
 | `packages/runtime` | Lifecycle orchestrator, 64/32-bit `SessionGate` / `SyncCoordinator`, FIFO event bus, `500 + 500 ms` grace budgets | Ready | [docs/LIFECYCLE.md](docs/LIFECYCLE.md), [docs/TIME-SYNC.md](docs/TIME-SYNC.md) |
 | `packages/sdk` | Public SDK (`createPublicEngine`), cross-realm normalization, limits, coalescing, `LoadDiagnostics` | Ready | [docs/SDK.md](docs/SDK.md) |
-| `packages/graphics` | WebGL2 / GLSL backend, trusted silk shaders, resource manager, adaptive quality, CSS fallback | Ready (`v0.1.0`) | [docs/GRAPHICS.md](docs/GRAPHICS.md) |
-| `packages/audio` | Web Audio API / AudioWorklet DSP, pentatonic ambient synthesis, fail-safe safety limiter | Ready (`v0.2.0`) | [docs/AUDIO.md](docs/AUDIO.md) |
+| `packages/graphics` | WebGL2 / GLSL backend, 3-layer pastel visual constructor (`motifCount`, `setViewport`), adaptive quality, CSS fallback | Ready (`v0.3.0`) | [docs/GRAPHICS.md](docs/GRAPHICS.md) |
+| `packages/audio` | Web Audio API / AudioWorklet DSP, 5 procedural instruments, slide-bass & modal progression, fail-safe safety limiter | Ready (`v0.3.0`) | [docs/AUDIO.md](docs/AUDIO.md) |
 | `apps/studio` | Sense Studio — standalone Lit + Vite playground | **Open (#12)** | — |
 
-All architectural decisions are recorded in [docs/DECISIONS.md](docs/DECISIONS.md) (ADR-0001 through ADR-0009). Full documentation: [sense.makark.ru](https://sense.makark.ru). Product vision: [PRODUCT.md](PRODUCT.md).
+All architectural decisions are recorded in [docs/DECISIONS.md](docs/DECISIONS.md) (ADR-0001 through ADR-0010). Full documentation: [sense.makark.ru](https://sense.makark.ru). Product vision: [PRODUCT.md](PRODUCT.md).
 
 ---
 
@@ -107,13 +107,13 @@ npm test
 1. AST import-graph and package boundary checks (`check.cjs`);
 2. Strict TypeScript compilation for neutral ES2022 (`tsconfig.neutral.json`), browser (`tsconfig.browser.json`) and npm bundle (`tsconfig.build.json`);
 3. Interactive profile prototype build (`examples/profile-prototype`);
-4. Full automated test suite (**125/125**: architecture, semantic context, profiles, parameter matrix, lifecycle, time synchronization, public SDK, scene format, WebGL2 graphics & Web Audio / AudioWorklet DSP).
+4. Full automated test suite (**128/128**: architecture, semantic context, profiles, parameter matrix, lifecycle, time synchronization, public SDK, scene format & `SceneCompositionV1`, WebGL2 3-layer graphics & 5-instrument AudioWorklet DSP).
 
 ---
 
 ## Open Issues — How You Can Help
 
-Stage 0 (system architecture & contracts, Issues **#1–#8**) is complete and merged. There are currently **5 open issues** — contributors are welcome to pick up any task or sub-task after aligning on the approach in the corresponding issue comments.
+Issues **#1–#10** are complete and merged. There are currently **3 open issues** (**#11**, **#12**, **#13**) — contributors are welcome to pick up any task or sub-task after aligning on the approach in the corresponding issue comments.
 
 ---
 

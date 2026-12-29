@@ -1,6 +1,6 @@
 {
   "name": "@edinstvo/sense",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Edinstvo Sense — deterministic, framework-free client-side WebGL2 & Web Audio audiovisual engine.",
   "license": "MIT",
   "type": "module",

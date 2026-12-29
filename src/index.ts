@@ -1,6 +1,7 @@
-// Единая точка входа релиза @edinstvo/sense@0.1.0 (ровно 7 пакетов v0.1.0).
+// Единая точка входа пакета @edinstvo/sense (SDK + графика + звук + сцены + профили + параметры + рантайм + ядро).
 export * from '../packages/sdk/src/index.js';
 export * from '../packages/graphics/src/index.js';
+export * from '../packages/audio/src/index.js';
 export * from '../packages/profiles/src/index.js';
 export * from '../packages/parameters/src/index.js';
 export * from '../packages/runtime/src/index.js';

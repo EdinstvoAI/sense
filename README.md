@@ -13,10 +13,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/EdinstvoAI/sense/actions"><img src="https://img.shields.io/github/actions/workflow/status/EdinstvoAI/sense/architecture.yml?branch=prod&label=CI" alt="CI status"></a>
+  <a href="https://www.npmjs.com/package/@edinstvo/sense"><img src="https://img.shields.io/npm/v/@edinstvo/sense?color=ff5454&label=npm" alt="npm version"></a>
+  <a href="https://sense.makark.ru"><img src="https://img.shields.io/badge/docs-sense.makark.ru-111111" alt="Documentation"></a>
+  <a href="https://github.com/EdinstvoAI/sense/actions"><img src="https://img.shields.io/github/actions/workflow/status/EdinstvoAI/sense/architecture.yml?branch=dev&label=CI" alt="CI status"></a>
   <a href="https://github.com/EdinstvoAI/sense/issues"><img src="https://img.shields.io/github/issues/EdinstvoAI/sense" alt="Open Issues"></a>
   <img src="https://img.shields.io/badge/TypeScript-strict-3178C6" alt="TypeScript strict">
-  <img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs Welcome">
+  <img src="https://img.shields.io/badge/dependencies-0-brightgreen" alt="Zero Dependencies">
 </p>
 
 ---
@@ -56,17 +58,39 @@ core → parameters → scenes → profiles → runtime → graphics → audio �
 | `packages/profiles` | Registry of 7 generative profiles and parameter influence matrix (77 combinations) | Ready | [docs/PROFILES.md](docs/PROFILES.md), [docs/PARAMETER-MATRIX.md](docs/PARAMETER-MATRIX.md) |
 | `packages/runtime` | Lifecycle orchestrator, 64/32-bit `SessionGate` / `SyncCoordinator`, FIFO event bus, `500 + 500 ms` grace budgets | Ready | [docs/LIFECYCLE.md](docs/LIFECYCLE.md), [docs/TIME-SYNC.md](docs/TIME-SYNC.md) |
 | `packages/sdk` | Public SDK (`createPublicEngine`), cross-realm normalization, limits, coalescing, `LoadDiagnostics` | Ready | [docs/SDK.md](docs/SDK.md) |
-| `packages/graphics` | WebGL2 / GLSL backend, shader & resource managers, adaptive quality, fallback | **Open (#9)** | — |
-| `packages/audio` | Web Audio API / AudioWorklet DSP, procedural synthesis, fail-safe limiter | **Open (#10)** | — |
+| `packages/graphics` | WebGL2 / GLSL backend, trusted silk shaders, resource manager, adaptive quality, CSS fallback | Ready (`v0.1.0`) | [docs/GRAPHICS.md](docs/GRAPHICS.md) |
+| `packages/audio` | Web Audio API / AudioWorklet DSP, pentatonic ambient synthesis, fail-safe safety limiter | Ready (`v0.2.0`) | [docs/AUDIO.md](docs/AUDIO.md) |
 | `apps/studio` | Sense Studio — standalone Lit + Vite playground | **Open (#12)** | — |
 
-All architectural decisions are recorded in [docs/DECISIONS.md](docs/DECISIONS.md) (ADR-0001 through ADR-0007). Product vision is documented in [PRODUCT.md](PRODUCT.md).
+All architectural decisions are recorded in [docs/DECISIONS.md](docs/DECISIONS.md) (ADR-0001 through ADR-0009). Full documentation: [sense.makark.ru](https://sense.makark.ru). Product vision: [PRODUCT.md](PRODUCT.md).
+
+---
+
+## Install from npm
+
+Edinstvo Sense is published as a single zero-dependency ESM + TypeScript package on npm:
+
+```bash
+npm i @edinstvo/sense
+```
+
+```ts
+import {
+  createPublicEngine,
+  createGraphicsBackend,
+  createAudioBackend,
+  FOUNDATION_SHADER_ID,
+  FOUNDATION_AUDIO_PROGRAM_ID,
+} from '@edinstvo/sense';
+```
+
+Subpath exports are also available (`@edinstvo/sense/sdk`, `@edinstvo/sense/graphics`, `@edinstvo/sense/audio`, `@edinstvo/sense/scenes`, `@edinstvo/sense/profiles`, `@edinstvo/sense/parameters`, `@edinstvo/sense/runtime`, `@edinstvo/sense/core`).
 
 ---
 
 ## Quick Start & Local Verification
 
-Requires **Node.js 20+**.
+Requires **Node.js 22+**.
 
 ```bash
 # Clone the repository and switch to the active development branch
@@ -74,16 +98,16 @@ git clone https://github.com/EdinstvoAI/sense.git
 cd sense
 git checkout dev
 
-# Install architecture verification dependencies and run the full test suite
+# Install architecture verification dependencies and run the full test suite + build
 npm --prefix docs/architecture ci
-npm --prefix docs/architecture test
+npm test
 ```
 
-`npm --prefix docs/architecture test` runs:
+`npm test` runs:
 1. AST import-graph and package boundary checks (`check.cjs`);
-2. Strict TypeScript compilation for neutral ES2022 (`tsconfig.neutral.json`) and browser targets (`tsconfig.browser.json`);
+2. Strict TypeScript compilation for neutral ES2022 (`tsconfig.neutral.json`), browser (`tsconfig.browser.json`) and npm bundle (`tsconfig.build.json`);
 3. Interactive profile prototype build (`examples/profile-prototype`);
-4. Full automated test suite (`109/109`: architecture, semantic context, profiles, parameter matrix, lifecycle, time synchronization, public SDK, scene format & reproducibility).
+4. Full automated test suite (**125/125**: architecture, semantic context, profiles, parameter matrix, lifecycle, time synchronization, public SDK, scene format, WebGL2 graphics & Web Audio / AudioWorklet DSP).
 
 ---
 

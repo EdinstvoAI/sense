@@ -23,5 +23,3 @@ jobs:
       - run: npm --prefix docs/architecture ci
       - run: npm test
       - run: npm publish --tag ${{ contains(github.ref_name, 'alpha') && 'next' || 'latest' }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

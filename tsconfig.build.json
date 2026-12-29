@@ -21,6 +21,7 @@
     "packages/profiles/src/**/*",
     "packages/runtime/src/**/*",
     "packages/graphics/src/**/*",
+    "packages/audio/src/**/*",
     "packages/sdk/src/**/*"
   ]
 }

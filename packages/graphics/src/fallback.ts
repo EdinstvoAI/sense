@@ -1,4 +1,10 @@
 import { createQualityController } from './quality.js';
+import {
+  DEFAULT_VISUAL_COMPOSITION,
+  VISUAL_BACKGROUND_IDS,
+  VISUAL_MOTIF_IDS,
+  VISUAL_OPTICS_IDS,
+} from './types.js';
 import type {
   AdapterNotice,
   CssFallbackSurface,
@@ -14,17 +20,69 @@ import type {
   SemanticParameters,
   SessionSeconds,
   SessionStart,
+  VisualBackgroundId,
+  VisualComposition,
+  VisualMotifId,
+  VisualOpticsId,
 } from './types.js';
 
 export interface CssFallbackBackendOptions {
   readonly surface: CssFallbackSurface;
   readonly reducedMotion?: boolean;
+  readonly composition?: Partial<VisualComposition>;
 }
 
 export interface ManagedGraphicsBackend extends GraphicsBackend {
   telemetry(): GraphicsTelemetry;
+  setComposition(composition: Partial<VisualComposition>): Result<void, EngineError>;
+  setViewport(width: number, height: number, devicePixelRatio?: number): Result<void, EngineError>;
   handleContextLost(): void;
   handleContextRestored(): Result<void, EngineError>;
+}
+
+export function resolveVisualComposition(
+  current: VisualComposition,
+  patch?: Partial<VisualComposition>,
+): Result<VisualComposition, EngineError> {
+  if (!patch) return { ok: true, value: current };
+  let background: VisualBackgroundId = current.background;
+  let motif: VisualMotifId = current.motif;
+  let optics: VisualOpticsId = current.optics;
+  let motifCount: number = current.motifCount;
+
+  if (patch.background !== undefined) {
+    const found = VISUAL_BACKGROUND_IDS.find((id) => id === patch.background);
+    if (!found) {
+      return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: String(patch.background) } };
+    }
+    background = found;
+  }
+  if (patch.motif !== undefined) {
+    const found = VISUAL_MOTIF_IDS.find((id) => id === patch.motif);
+    if (!found) {
+      return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: String(patch.motif) } };
+    }
+    motif = found;
+  }
+  if (patch.optics !== undefined) {
+    const found = VISUAL_OPTICS_IDS.find((id) => id === patch.optics);
+    if (!found) {
+      return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: String(patch.optics) } };
+    }
+    optics = found;
+  }
+  if (patch.motifCount !== undefined) {
+    if (
+      typeof patch.motifCount !== 'number'
+      || !Number.isInteger(patch.motifCount)
+      || patch.motifCount < 1
+      || patch.motifCount > 5
+    ) {
+      return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: `motifCount:${String(patch.motifCount)}` } };
+    }
+    motifCount = patch.motifCount;
+  }
+  return { ok: true, value: Object.freeze({ background, motif, optics, motifCount }) };
 }
 
 function lerpParam(from: number, to: number, t: number): number {
@@ -75,6 +133,12 @@ export function createCssFallbackBackend(options: CssFallbackBackendOptions): Ma
     },
   });
 
+  let composition: VisualComposition = (() => {
+    const init = resolveVisualComposition(DEFAULT_VISUAL_COMPOSITION, options.composition);
+    return init.ok ? init.value : DEFAULT_VISUAL_COMPOSITION;
+  })();
+  let viewportWidth = 640;
+  let viewportHeight = 360;
   let drawCalls = 0;
   let skippedFrames = 0;
 
@@ -169,11 +233,34 @@ export function createCssFallbackBackend(options: CssFallbackBackendOptions): Ma
       return { ok: true, value: prepared };
     },
 
+    setComposition(patch: Partial<VisualComposition>): Result<void, EngineError> {
+      const next = resolveVisualComposition(composition, patch);
+      if (!next.ok) return next;
+      composition = next.value;
+      return { ok: true, value: undefined };
+    },
+
+    setViewport(width: number, height: number): Result<void, EngineError> {
+      if (
+        typeof width !== 'number' || typeof height !== 'number'
+        || !Number.isFinite(width) || !Number.isFinite(height)
+        || width < 1 || height < 1 || width > 16_384 || height > 16_384
+      ) {
+        return { ok: false, error: { code: 'invalid-state' } };
+      }
+      viewportWidth = Math.floor(width);
+      viewportHeight = Math.floor(height);
+      return { ok: true, value: undefined };
+    },
+
     telemetry(): GraphicsTelemetry {
       const prof = quality.profile();
       return Object.freeze({
         backendKind: 'css-fallback',
         qualityTier: prof.tier,
+        composition,
+        viewportWidth,
+        viewportHeight,
         resolutionScale: prof.resolutionScale,
         targetFps: prof.targetFps,
         complexityTier: prof.complexityTier,

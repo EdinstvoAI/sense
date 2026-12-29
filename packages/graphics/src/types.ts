@@ -45,6 +45,48 @@ export const GRAPHICS_LIMITS = Object.freeze({
 export type GraphicsBackendKind = 'webgl2' | 'css-fallback';
 export type QualityTier = 'high' | 'medium' | 'low' | 'fallback-css';
 
+export const VISUAL_BACKGROUND_IDS = Object.freeze([
+  'silk-veil',
+  'mist-field',
+  'frosted-glass',
+  'deep-bloom',
+] as const);
+
+export type VisualBackgroundId = typeof VISUAL_BACKGROUND_IDS[number];
+
+export const VISUAL_MOTIF_IDS = Object.freeze([
+  'none',
+  'botanical-bloom',
+  'optical-mist',
+  'infinite-glass',
+  'pastel-smoke',
+] as const);
+
+export type VisualMotifId = typeof VISUAL_MOTIF_IDS[number];
+
+export const VISUAL_OPTICS_IDS = Object.freeze([
+  'paper-grain',
+  'chromatic-veil',
+  'frosted-bloom',
+  'clean-light',
+] as const);
+
+export type VisualOpticsId = typeof VISUAL_OPTICS_IDS[number];
+
+export interface VisualComposition {
+  readonly background: VisualBackgroundId;
+  readonly motif: VisualMotifId;
+  readonly optics: VisualOpticsId;
+  readonly motifCount: number;
+}
+
+export const DEFAULT_VISUAL_COMPOSITION: VisualComposition = Object.freeze({
+  background: 'silk-veil',
+  motif: 'none',
+  optics: 'paper-grain',
+  motifCount: 1,
+});
+
 export interface QualityProfile {
   readonly tier: QualityTier;
   readonly resolutionScale: number;
@@ -63,6 +105,9 @@ export interface GraphicsCapabilities {
 export interface GraphicsTelemetry {
   readonly backendKind: GraphicsBackendKind;
   readonly qualityTier: QualityTier;
+  readonly composition: VisualComposition;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
   readonly resolutionScale: number;
   readonly targetFps: number;
   readonly complexityTier: 0 | 1 | 2;

@@ -34,15 +34,18 @@ export {
 } from './limiter.js';
 
 export type {
+  AudioInstrumentProfile,
   SenseAudioProcessor,
   TrustedAudioProgramSpec,
 } from './processor.js';
 export {
+  AUDIO_INSTRUMENT_PROFILES,
   AUDIO_WORKLET_PROCESSOR_NAME,
   AUDIO_WORKLET_PROCESSOR_SOURCE,
   FOUNDATION_AUDIO_PROGRAM_ID,
   TRUSTED_AUDIO_PROGRAMS,
   createSenseAudioProcessor,
+  isAudioInstrumentId,
   isTrustedAudioProgram,
 } from './processor.js';
 
@@ -57,6 +60,7 @@ export {
 export type {
   AudioContextLike,
   AudioContextStateLike,
+  AudioInstrumentId,
   AudioQualityProfile,
   AudioQualityTier,
   AudioTelemetry,
@@ -65,5 +69,6 @@ export type {
   ManagedAudioBackend,
 } from './types.js';
 export {
+  AUDIO_INSTRUMENT_IDS,
   AUDIO_LIMITS,
 } from './types.js';

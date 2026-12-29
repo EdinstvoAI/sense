@@ -11,6 +11,8 @@ export const SCENE_LIMITS = Object.freeze({
   maxDurationSeconds: 1_800,
   maxTransitionSeconds: 300,
   maxSeed: 0xFFFFFFFF,
+  minMotifCount: 1,
+  maxMotifCount: 5,
 } as const);
 
 export const PROFILE_IDS = Object.freeze([
@@ -24,6 +26,51 @@ export const SCENE_EASINGS = Object.freeze([
 ] as const);
 
 export type SceneEasing = typeof SCENE_EASINGS[number];
+
+export const BACKGROUND_LAYER_IDS = Object.freeze([
+  'silk-veil', 'mist-field', 'frosted-glass', 'deep-bloom',
+] as const);
+
+export type BackgroundLayerId = typeof BACKGROUND_LAYER_IDS[number];
+
+export const MOTIF_LAYER_IDS = Object.freeze([
+  'none', 'botanical-bloom', 'optical-mist', 'infinite-glass', 'pastel-smoke',
+] as const);
+
+export type MotifLayerId = typeof MOTIF_LAYER_IDS[number];
+
+export const OPTICS_LAYER_IDS = Object.freeze([
+  'paper-grain', 'chromatic-veil', 'frosted-bloom', 'clean-light',
+] as const);
+
+export type OpticsLayerId = typeof OPTICS_LAYER_IDS[number];
+
+export const INSTRUMENT_IDS = Object.freeze([
+  'felt-piano', 'singing-bowl', 'kalimba-water', 'warm-strings', 'rain-wind',
+] as const);
+
+export type InstrumentId = typeof INSTRUMENT_IDS[number];
+
+/**
+ * Декларативный 3-слойный визуальный конструктор + выбор процедурного инструмента.
+ * Сохраняется в истории сцены (SceneV1) и автоматически связывается со всеми 11 параметрами.
+ */
+export interface SceneCompositionV1 {
+  readonly background: BackgroundLayerId;
+  readonly motif: MotifLayerId;
+  readonly optics: OpticsLayerId;
+  readonly instrument: InstrumentId;
+  /** Количество экземпляров мотива на сцене (1..5, по умолчанию 1 — например, букет из нескольких цветков). */
+  readonly motifCount?: number;
+}
+
+export const DEFAULT_SCENE_COMPOSITION: SceneCompositionV1 = Object.freeze({
+  background: 'silk-veil',
+  motif: 'none',
+  optics: 'paper-grain',
+  instrument: 'felt-piano',
+  motifCount: 1,
+});
 
 export interface SemanticContextV1 {
   readonly version: 1;
@@ -49,6 +96,8 @@ export interface SceneV1 {
   readonly seed: number;
   /** Опциональная декларативная временная шкала изменений параметров. */
   readonly timeline?: readonly SceneKeyframeV1[];
+  /** Опциональная композиция конструктора: фон, образ, оптика и процедурный инструмент. */
+  readonly composition?: SceneCompositionV1;
 }
 
 export type SemanticContextError = InvalidInput | UnsupportedVersion<'$.version'>;
@@ -56,7 +105,9 @@ export type SceneError = InvalidInput | UnsupportedVersion<string>;
 
 const CONTEXT_FIELDS = ['version', 'profile', 'parameters'] as const;
 const SCENE_REQUIRED_FIELDS = ['version', 'context', 'seed'] as const;
-const SCENE_ALLOWED_FIELDS = new Set<PropertyKey>(['version', 'context', 'seed', 'timeline']);
+const SCENE_ALLOWED_FIELDS = new Set<PropertyKey>(['version', 'context', 'seed', 'timeline', 'composition']);
+const COMPOSITION_FIELDS = ['background', 'motif', 'optics', 'instrument'] as const;
+const COMPOSITION_ALLOWED_FIELDS = new Set<PropertyKey>(['background', 'motif', 'optics', 'instrument', 'motifCount']);
 const KEYFRAME_FIELDS = ['atSeconds', 'transitionSeconds', 'easing', 'parameters'] as const;
 const PARAMETER_NAME_SET = new Set<string>(PARAMETER_NAMES);
 const FORBIDDEN_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
@@ -202,6 +253,66 @@ function validateTimeline(input: unknown, path: string): Result<readonly SceneKe
   }
 }
 
+export function validateSceneComposition(
+  input: unknown,
+  path = '$.composition',
+): Result<SceneCompositionV1, InvalidInput> {
+  const fields = readOwnFields(input, COMPOSITION_FIELDS, path, { allowExtra: true });
+  if (!fields.ok) return fields;
+
+  try {
+    const record = input as Record<string, unknown>;
+    for (const key of Reflect.ownKeys(record)) {
+      if (!COMPOSITION_ALLOWED_FIELDS.has(key)) {
+        const suffix = typeof key === 'string' ? `[${JSON.stringify(key)}]` : '';
+        return invalidInput(`${path}${suffix}`, 'unexpected-field');
+      }
+    }
+
+    const background = BACKGROUND_LAYER_IDS.find((id) => id === fields.value.background);
+    if (!background) return invalidInput(`${path}.background`, 'invalid-property');
+
+    const motif = MOTIF_LAYER_IDS.find((id) => id === fields.value.motif);
+    if (!motif) return invalidInput(`${path}.motif`, 'invalid-property');
+
+    const optics = OPTICS_LAYER_IDS.find((id) => id === fields.value.optics);
+    if (!optics) return invalidInput(`${path}.optics`, 'invalid-property');
+
+    const instrument = INSTRUMENT_IDS.find((id) => id === fields.value.instrument);
+    if (!instrument) return invalidInput(`${path}.instrument`, 'invalid-property');
+
+    let validatedCount: number | undefined;
+    const countDesc = Object.getOwnPropertyDescriptor(record, 'motifCount');
+    if (countDesc !== undefined) {
+      if (!countDesc.enumerable || !Object.hasOwn(countDesc, 'value')) {
+        return invalidInput(`${path}.motifCount`, 'invalid-property');
+      }
+      if (countDesc.value !== undefined) {
+        const c = countDesc.value;
+        if (typeof c !== 'number') return invalidInput(`${path}.motifCount`, 'expected-number');
+        if (!Number.isFinite(c)) return invalidInput(`${path}.motifCount`, 'non-finite');
+        if (!Number.isInteger(c) || c < SCENE_LIMITS.minMotifCount || c > SCENE_LIMITS.maxMotifCount) {
+          return invalidInput(`${path}.motifCount`, 'out-of-range');
+        }
+        validatedCount = c;
+      }
+    }
+
+    return {
+      ok: true,
+      value: Object.freeze({
+        background,
+        motif,
+        optics,
+        instrument,
+        ...(validatedCount !== undefined ? { motifCount: validatedCount } : {}),
+      }),
+    };
+  } catch {
+    return invalidInput(path, 'unreadable-record');
+  }
+}
+
 /**
  * Строгая валидация декларативной сцены версии 1.
  * Отделяет художественную конфигурацию от технических настроек и ПДн,
@@ -244,43 +355,40 @@ export function validateScene(input: unknown, path = '$'): Result<SceneV1, Scene
     const context = validateSemanticContext(required.value.context, `${path}.context`);
     if (!context.ok) return context;
 
+    let validatedTimeline: readonly SceneKeyframeV1[] | undefined;
     const timelineDesc = Object.getOwnPropertyDescriptor(record, 'timeline');
-    if (timelineDesc === undefined) {
-      return {
-        ok: true,
-        value: Object.freeze({
-          version: SCENE_SCHEMA_VERSION,
-          context: context.value,
-          seed: normalizeZero(seed),
-        }),
-      };
-    }
-    if (!timelineDesc.enumerable || !Object.hasOwn(timelineDesc, 'value')) {
-      return invalidInput(`${path}.timeline`, 'invalid-property');
-    }
-    if (timelineDesc.value === undefined) {
-      return {
-        ok: true,
-        value: Object.freeze({
-          version: SCENE_SCHEMA_VERSION,
-          context: context.value,
-          seed: normalizeZero(seed),
-        }),
-      };
+    if (timelineDesc !== undefined) {
+      if (!timelineDesc.enumerable || !Object.hasOwn(timelineDesc, 'value')) {
+        return invalidInput(`${path}.timeline`, 'invalid-property');
+      }
+      if (timelineDesc.value !== undefined) {
+        const timeline = validateTimeline(timelineDesc.value, `${path}.timeline`);
+        if (!timeline.ok) return timeline;
+        validatedTimeline = timeline.value;
+      }
     }
 
-    const timeline = validateTimeline(timelineDesc.value, `${path}.timeline`);
-    if (!timeline.ok) return timeline;
+    let validatedComposition: SceneCompositionV1 | undefined;
+    const compositionDesc = Object.getOwnPropertyDescriptor(record, 'composition');
+    if (compositionDesc !== undefined) {
+      if (!compositionDesc.enumerable || !Object.hasOwn(compositionDesc, 'value')) {
+        return invalidInput(`${path}.composition`, 'invalid-property');
+      }
+      if (compositionDesc.value !== undefined) {
+        const composition = validateSceneComposition(compositionDesc.value, `${path}.composition`);
+        if (!composition.ok) return composition;
+        validatedComposition = composition.value;
+      }
+    }
 
-    return {
-      ok: true,
-      value: Object.freeze({
-        version: SCENE_SCHEMA_VERSION,
-        context: context.value,
-        seed: normalizeZero(seed),
-        timeline: timeline.value,
-      }),
+    const result: SceneV1 = {
+      version: SCENE_SCHEMA_VERSION,
+      context: context.value,
+      seed: normalizeZero(seed),
+      ...(validatedTimeline !== undefined ? { timeline: validatedTimeline } : {}),
+      ...(validatedComposition !== undefined ? { composition: validatedComposition } : {}),
     };
+    return { ok: true, value: Object.freeze(result) };
   } catch {
     return invalidInput(path, 'unreadable-record');
   }

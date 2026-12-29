@@ -4,6 +4,7 @@ import {
   AUDIO_WORKLET_PROCESSOR_SOURCE,
   FOUNDATION_AUDIO_PROGRAM_ID,
   createSenseAudioProcessor,
+  isAudioInstrumentId,
   isTrustedAudioProgram,
 } from './processor.js';
 import type { SenseAudioProcessor } from './processor.js';
@@ -13,6 +14,7 @@ import type {
   AdapterNotice,
   AudioContextLike,
   AudioFrameAnchor,
+  AudioInstrumentId,
   AudioTelemetry,
   AudioWorkletNodeLike,
   EngineError,
@@ -32,6 +34,7 @@ import type {
 export interface AudioBackendOptions {
   readonly context: AudioContextLike | null;
   readonly nowMs?: () => number;
+  readonly instrument?: AudioInstrumentId;
   readonly initialQuality?: 'high' | 'medium' | 'low';
   readonly degradeAfterBlocks?: number;
   readonly recoverAfterBlocks?: number;
@@ -57,6 +60,7 @@ export function createAudioBackend(options: AudioBackendOptions): ManagedAudioBa
           sampleRate: 0,
           contextState: 'unavailable',
           qualityTier: 'low',
+          instrument: options.instrument && isAudioInstrumentId(options.instrument) ? options.instrument : 'felt-piano',
           renderedFrames: 0,
           renderedBlocks: 0,
           peakAmplitude: 0,
@@ -68,6 +72,9 @@ export function createAudioBackend(options: AudioBackendOptions): ManagedAudioBa
           lastBlockMs: 0,
           activeNodes: 0,
         });
+      },
+      setInstrument(): Result<void, EngineError> {
+        return { ok: false, error: { code: 'unsupported-device' } };
       },
       handleInterruption(): void {},
       async handleResume(): Promise<Result<void, EngineError>> {
@@ -99,6 +106,9 @@ export function createAudioBackend(options: AudioBackendOptions): ManagedAudioBa
     variation: 0.5,
   };
 
+  let selectedInstrument: AudioInstrumentId = options.instrument && isAudioInstrumentId(options.instrument)
+    ? options.instrument
+    : 'felt-piano';
   let processor: SenseAudioProcessor | null = null;
   let workletNode: AudioWorkletNodeLike | null = null;
   let workletModuleLoaded = false;
@@ -152,6 +162,7 @@ export function createAudioBackend(options: AudioBackendOptions): ManagedAudioBa
           workletNode = ctx.createWorkletNode(AUDIO_WORKLET_PROCESSOR_NAME);
           workletNode.connectToDestination();
           workletNode.port.postMessage({ type: 'seed', value: plan.seed });
+          workletNode.port.postMessage({ type: 'instrument', value: selectedInstrument });
           workletNode.port.postMessage({ type: 'silence' });
         } catch {
           workletNode?.disconnect();
@@ -160,7 +171,8 @@ export function createAudioBackend(options: AudioBackendOptions): ManagedAudioBa
         }
       }
 
-      processor = createSenseAudioProcessor(programId, ctx.sampleRate, plan.seed);
+      processor = createSenseAudioProcessor(programId, ctx.sampleRate, plan.seed, selectedInstrument);
+      selectedInstrument = processor.instrument();
       activeReport = report;
       activeScope = context.scope;
       interrupted = ctx.state === 'interrupted';
@@ -384,6 +396,19 @@ export function createAudioBackend(options: AudioBackendOptions): ManagedAudioBa
       return { ok: true, value: undefined };
     },
 
+    setInstrument(instrument: AudioInstrumentId): Result<void, EngineError> {
+      if (!isAudioInstrumentId(instrument)) {
+        return {
+          ok: false,
+          error: { code: 'profile-program-unavailable', output: 'audio', programId: String(instrument) },
+        };
+      }
+      selectedInstrument = instrument;
+      processor?.setInstrument(instrument);
+      workletNode?.port.postMessage({ type: 'instrument', value: instrument });
+      return { ok: true, value: undefined };
+    },
+
     telemetry(): AudioTelemetry {
       const lim = processor?.limiterStats() ?? {
         peakAmplitude: 0,
@@ -395,6 +420,7 @@ export function createAudioBackend(options: AudioBackendOptions): ManagedAudioBa
         sampleRate: ctx.sampleRate,
         contextState: ctx.state,
         qualityTier: quality.profile().tier,
+        instrument: selectedInstrument,
         renderedFrames,
         renderedBlocks,
         peakAmplitude: lim.peakAmplitude,

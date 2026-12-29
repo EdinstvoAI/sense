@@ -5,9 +5,19 @@ export type {
   GraphicsTelemetry,
   QualityProfile,
   QualityTier,
+  VisualBackgroundId,
+  VisualComposition,
+  VisualMotifId,
+  VisualOpticsId,
   WebGL2LikeContext,
 } from './types.js';
-export { GRAPHICS_LIMITS } from './types.js';
+export {
+  DEFAULT_VISUAL_COMPOSITION,
+  GRAPHICS_LIMITS,
+  VISUAL_BACKGROUND_IDS,
+  VISUAL_MOTIF_IDS,
+  VISUAL_OPTICS_IDS,
+} from './types.js';
 
 export type {
   CompiledShaderProgram,

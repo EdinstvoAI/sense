@@ -170,3 +170,17 @@
   - *Загружать произвольный пользовательский DSP-код:* нарушает Security by Design и создаёт риск DoS аудиопотока.
 - **Ограничения:** Программный лимитер не гарантирует физическую громкость (SPL) на любых аппаратных устройствах; длительные полевые замеры на физических мобильных устройствах (iOS Safari / Android) вынесены в #11.
 - **Ссылки:** [Issue #10](https://github.com/EdinstvoAI/sense/issues/10), [docs/AUDIO.md](AUDIO.md), `docs/architecture/audio.test.cjs`.
+
+## ADR-0010 — 3-слойный конструктор визуальных образов и выбор процедурных инструментов (`v0.3.0`)
+
+- **Статус:** принято
+- **Решение:** Ввести декларативную композицию `SceneCompositionV1` (опциональное поле `composition` в `SceneV1`, 100% обратно совместимо) из 4 строго типизированных слоёв, автоматически связанных со всеми 11 семантическими параметрами:
+  1. `background`: `silk-veil` | `mist-field` | `frosted-glass` | `deep-bloom`;
+  2. `motif` (процедурный образ): `none` | `botanical-bloom` | `optical-mist` | `infinite-glass` | `pastel-smoke`;
+  3. `optics`: `paper-grain` | `chromatic-veil` | `frosted-bloom` | `clean-light`;
+  4. `instrument` (процедурный DSP-инструмент в `packages/audio`): `felt-piano` | `singing-bowl` | `kalimba-water` | `warm-strings` | `rain-wind`.
+- **Реализация:** В `packages/graphics` все слои управляются единым uniform `u_layers` внутри доверенного GLSL ES 3.00 шейдера (нулевая стоимость переключения без перекомпиляции); в `packages/audio` все 5 инструментов параметризуют zero-alloc пентатонический движок (как в TS-процессоре, так и в `AudioWorklet`) и проходят через единый `SafetyLimiter`.
+- **Альтернативы:**
+  - *Отдельный шейдер на каждую комбинацию (4×5×4 = 80 программ):* неприемлемо по времени компиляции и памяти GPU.
+  - *Растровые PNG/спрайты или сэмплы WAV/MP3:* нарушают процедурную детерминированность, раздувают бандл и теряют живую связь с 11 параметрами.
+- **Ссылки:** `packages/scenes/src/schema.ts`, `packages/graphics/src/shaders.ts`, `packages/audio/src/processor.ts`, `docs/architecture/{scenes,graphics,audio}.test.cjs`.

@@ -382,3 +382,102 @@ test('Интеграция WebGL2 backend с PublicEngine: динамическ�
   assert.equal(graphicsBackend.telemetry().activeBuffers, 0);
   assert.equal(graphicsBackend.telemetry().activeVaos, 0);
 });
+
+test('3-слойный визуальный конструктор: u_layers, переключение слоёв, телеметрия и негативные кейсы', async () => {
+  const {
+    VISUAL_BACKGROUND_IDS,
+    VISUAL_MOTIF_IDS,
+    VISUAL_OPTICS_IDS,
+    TRUSTED_SHADER_CATALOG,
+    GRAPHICS_LIMITS,
+  } = require('./.generated/graphics/src/index.js');
+
+  assert.equal(VISUAL_BACKGROUND_IDS.length, 4);
+  assert.equal(VISUAL_MOTIF_IDS.length, 5);
+  assert.equal(VISUAL_OPTICS_IDS.length, 4);
+
+  const shader = TRUSTED_SHADER_CATALOG[FOUNDATION_SHADER_ID];
+  assert.ok(shader.uniforms.includes('u_layers'));
+  assert.ok(shader.fragment.length <= GRAPHICS_LIMITS.maxShaderSourceBytes);
+
+  const mock = createMockWebGL2();
+  const recordedUniform4f = [];
+  const origU4f = mock.gl.uniform4f;
+  mock.gl.uniform4f = (loc, a, b, c, d) => {
+    recordedUniform4f.push({ loc, values: [a, b, c, d] });
+    origU4f(loc, a, b, c, d);
+  };
+
+  const backend = createGraphicsBackend({
+    gl: mock.gl,
+    width: 640,
+    height: 360,
+    composition: {
+      background: 'mist-field',
+      motif: 'optical-mist',
+      optics: 'frosted-bloom',
+    },
+  });
+
+  assert.deepEqual(backend.telemetry().composition, {
+    background: 'mist-field',
+    motif: 'optical-mist',
+    optics: 'frosted-bloom',
+    motifCount: 1,
+  });
+
+  const prep = await backend.prepare(
+    { programId: FOUNDATION_SHADER_ID, seed: 7 },
+    { scope: { generation: 1, attempt: 1 }, cancellation: { aborted: false } },
+    () => {},
+  );
+  assert.equal(prep.ok, true);
+  const prepared = prep.value;
+  await prepared.arm(
+    {
+      scope: { generation: 1, attempt: 1 },
+      firstAudioFrame: 0,
+      profile: {
+        id: 'fluid',
+        revision: 1,
+        graphics: { programId: FOUNDATION_SHADER_ID, seed: 7 },
+        audio: { programId: 'test.audio.v1', seed: 7 },
+      },
+      initialParameters: createParams(0.5),
+    },
+    { scope: { generation: 1, attempt: 1 }, cancellation: { aborted: false } },
+  );
+
+  // Отрисовка передаёт индексы [1, 2, 2, 0] в uniform u_layers.
+  assert.deepEqual(prepared.draw(0.5), { ok: true, value: undefined });
+  const layerCall1 = recordedUniform4f.find((c) => c.values[0] === 1 && c.values[1] === 2 && c.values[2] === 2);
+  assert.ok(layerCall1, 'ожидалась передача u_layers = [1, 2, 2, 0]');
+
+  // Переключение на лету без перекомпиляции шейдера (включая motifCount = 3).
+  assert.deepEqual(
+    backend.setComposition({ background: 'deep-bloom', motif: 'botanical-bloom', optics: 'chromatic-veil', motifCount: 3 }),
+    { ok: true, value: undefined },
+  );
+  assert.equal(backend.telemetry().activeShaders, 1);
+  recordedUniform4f.length = 0;
+  assert.deepEqual(prepared.draw(1.0), { ok: true, value: undefined });
+  const layerCall2 = recordedUniform4f.find((c) => c.values[0] === 3 && c.values[1] === 1 && c.values[2] === 1 && c.values[3] === 3);
+  assert.ok(layerCall2, 'ожидалась передача обновлённого u_layers = [3, 1, 1, 3]');
+
+  // Негативные сценарии: неизвестный слой или невалидный motifCount отклоняются без мутации текущей композиции.
+  assert.equal(backend.setComposition({ motif: 'powerpoint-star' }).ok, false);
+  assert.equal(backend.setComposition({ background: 'unknown-bg' }).ok, false);
+  assert.equal(backend.setComposition({ motifCount: 0 }).ok, false);
+  assert.equal(backend.setComposition({ motifCount: 6 }).ok, false);
+  assert.equal(backend.telemetry().composition.motif, 'botanical-bloom');
+  assert.equal(backend.telemetry().composition.motifCount, 3);
+
+  // Динамическое изменение размера области генерации (setViewport) и негативные кейсы.
+  assert.deepEqual(backend.setViewport(390, 844), { ok: true, value: undefined });
+  assert.equal(backend.telemetry().viewportWidth, 390);
+  assert.equal(backend.telemetry().viewportHeight, 844);
+  assert.equal(backend.setViewport(0, 500).ok, false);
+  assert.equal(backend.setViewport(Number.NaN, 500).ok, false);
+
+  await prepared.dispose();
+});

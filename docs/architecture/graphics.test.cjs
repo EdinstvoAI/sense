@@ -12,7 +12,7 @@ const {
   probeGraphicsCapabilities,
 } = require('./.generated/graphics/src/index.js');
 const { createProfileRegistry } = require('./.generated/profiles/src/index.js');
-const { createPublicEngine } = require('./.generated/sdk/src/index.js');
+const { createPublicEngine, createVisualTheme } = require('./.generated/sdk/src/index.js');
 
 function createMockWebGL2(overrides = {}) {
   let lost = false;
@@ -480,4 +480,193 @@ test('3-слойный визуальный конструктор: u_layers, п
   assert.equal(backend.setViewport(Number.NaN, 500).ok, false);
 
   await prepared.dispose();
+});
+
+test('Кастомные темы в GraphicsBackend и CSS-fallback: setTheme, u_theme* uniforms и сброс темы', async () => {
+  const { TRUSTED_SHADER_CATALOG } = require('./.generated/graphics/src/index.js');
+  const shader = TRUSTED_SHADER_CATALOG[FOUNDATION_SHADER_ID];
+  for (const name of ['u_themeSurface', 'u_themePrimary', 'u_themeSecondary', 'u_themeHighlight', 'u_themeShadow']) {
+    assert.ok(shader.uniforms.includes(name), `ожидался uniform ${name}`);
+  }
+  assert.ok(shader.fragment.length <= GRAPHICS_LIMITS.maxShaderSourceBytes);
+
+  const theme = createVisualTheme({
+    name: 'Emerald Velvet',
+    surface: '#0B1D1A',
+    primary: '#1FA67A',
+    secondary: '#6BE5B8',
+    highlight: '#F4FFF8',
+    shadow: '#040C0B',
+    grain: 0.5,
+    contrast: 0.8,
+  }).value;
+
+  const mock = createMockWebGL2();
+  const recordedUniform4f = [];
+  const origU4f = mock.gl.uniform4f;
+  mock.gl.uniform4f = (loc, a, b, c, d) => {
+    recordedUniform4f.push({ loc, values: [a, b, c, d] });
+    origU4f(loc, a, b, c, d);
+  };
+
+  const backend = createGraphicsBackend({ gl: mock.gl, width: 640, height: 360 });
+  const prep = await backend.prepare(
+    { programId: FOUNDATION_SHADER_ID, seed: 11 },
+    { scope: { generation: 1, attempt: 1 }, cancellation: { aborted: false } },
+    () => {},
+  );
+  assert.equal(prep.ok, true);
+  await prep.value.arm(
+    {
+      scope: { generation: 1, attempt: 1 },
+      firstAudioFrame: 0,
+      profile: {
+        id: 'fluid',
+        revision: 1,
+        graphics: { programId: FOUNDATION_SHADER_ID, seed: 11 },
+        audio: { programId: 'test.audio.v1', seed: 11 },
+      },
+      initialParameters: createParams(0.5),
+    },
+    { scope: { generation: 1, attempt: 1 }, cancellation: { aborted: false } },
+  );
+
+  // Применяем кастомную тему без перекомпиляции шейдера.
+  assert.deepEqual(backend.setTheme(theme), { ok: true, value: undefined });
+  assert.deepEqual(backend.telemetry().composition.theme, theme);
+  assert.equal(backend.telemetry().activeShaders, 1);
+
+  recordedUniform4f.length = 0;
+  assert.deepEqual(prep.value.draw(0.5), { ok: true, value: undefined });
+  const activeSurfaceCall = recordedUniform4f.find((c) => c.values[3] === 1.0 && Math.abs(c.values[0] - theme.surface[0]) < 1e-6);
+  const grainCall = recordedUniform4f.find((c) => Math.abs(c.values[3] - 0.5) < 1e-6 && Math.abs(c.values[0] - theme.primary[0]) < 1e-6);
+  assert.ok(activeSurfaceCall, 'ожидалась передача u_themeSurface с флагом active=1.0');
+  assert.ok(grainCall, 'ожидалась передача u_themePrimary с grain=0.5');
+
+  // Сброс темы возвращает active=0.0 и убирает поле theme из composition.
+  assert.deepEqual(backend.setTheme(null), { ok: true, value: undefined });
+  assert.equal(backend.telemetry().composition.theme, undefined);
+
+  // Невалидная тема отклоняется.
+  assert.equal(backend.setTheme({ version: 1, surface: [2, 0, 0] }).ok, false);
+
+  await prep.value.dispose();
+
+  // CSS-fallback также применяет цвета кастомной темы.
+  const styles = new Map();
+  const cssBackend = createGraphicsBackend({
+    gl: null,
+    cssFallbackSurface: {
+      setStyle(prop, val) { styles.set(prop, val); },
+      clear() { styles.clear(); },
+    },
+    composition: { theme },
+  });
+  const cssPrep = await cssBackend.prepare(
+    { programId: FOUNDATION_SHADER_ID, seed: 11 },
+    { scope: { generation: 1, attempt: 1 }, cancellation: { aborted: false } },
+    () => {},
+  );
+  await cssPrep.value.arm(
+    {
+      scope: { generation: 1, attempt: 1 },
+      firstAudioFrame: 0,
+      profile: {
+        id: 'fluid',
+        revision: 1,
+        graphics: { programId: FOUNDATION_SHADER_ID, seed: 11 },
+        audio: { programId: 'test.audio.v1', seed: 11 },
+      },
+      initialParameters: createParams(0.5),
+    },
+    { scope: { generation: 1, attempt: 1 }, cancellation: { aborted: false } },
+  );
+  assert.deepEqual(cssPrep.value.draw(0.5), { ok: true, value: undefined });
+  assert.ok(String(styles.get('background')).includes('rgb(11 29 26)'), 'CSS-fallback должен использовать цвет surface из кастомной темы');
+  await cssPrep.value.dispose();
+});
+
+test('Кастомные визуальные стилистики (Level 2): defineVisualStyle, createStyleCatalog, styles и setStyle', async () => {
+  const {
+    FOUNDATION_UNIFORMS,
+    createStyleCatalog,
+    defineVisualStyle,
+  } = require('./.generated/graphics/src/index.js');
+
+  const customFragment = `#version 300 es
+precision highp float;
+in vec2 v_uv;
+out vec4 outColor;
+uniform float u_time;
+uniform vec4 u_sem0;
+uniform vec4 u_themePrimary;
+void main() {
+  outColor = vec4(v_uv, u_sem0.x * 0.5 + u_themePrimary.r * 0.5, 1.0);
+}
+`;
+
+  const defined = defineVisualStyle({
+    id: 'studio.style.liquid-horizon.v1',
+    fragment: customFragment,
+    extraUniforms: ['u_customPulse'],
+  });
+  assert.equal(defined.ok, true);
+  assert.equal(defined.value.id, 'studio.style.liquid-horizon.v1');
+  assert.ok(defined.value.vertex.startsWith('#version 300 es'));
+  for (const name of FOUNDATION_UNIFORMS) {
+    assert.ok(defined.value.uniforms.includes(name), `кастомная стилистика должна наследовать ${name}`);
+  }
+  assert.ok(defined.value.uniforms.includes('u_customPulse'));
+
+  // Каталог объединяет встроенный фундамент и пользовательскую стилистику.
+  const cat = createStyleCatalog([defined.value]);
+  assert.equal(cat.ok, true);
+  assert.equal(Object.getPrototypeOf(cat.value), null);
+  assert.ok(Object.hasOwn(cat.value, FOUNDATION_SHADER_ID));
+  assert.ok(Object.hasOwn(cat.value, 'studio.style.liquid-horizon.v1'));
+
+  // Интеграция в createGraphicsBackend({ styles }) и переключение на лету через setStyle().
+  const mock = createMockWebGL2();
+  const backend = createGraphicsBackend({
+    gl: mock.gl,
+    width: 640,
+    height: 360,
+    styles: [defined.value],
+  });
+  const prep = await backend.prepare(
+    { programId: FOUNDATION_SHADER_ID, seed: 7 },
+    { scope: { generation: 1, attempt: 1 }, cancellation: { aborted: false } },
+    () => {},
+  );
+  assert.equal(prep.ok, true);
+  await prep.value.arm(
+    {
+      scope: { generation: 1, attempt: 1 },
+      firstAudioFrame: 0,
+      profile: {
+        id: 'fluid',
+        revision: 1,
+        graphics: { programId: FOUNDATION_SHADER_ID, seed: 7 },
+        audio: { programId: 'test.audio.v1', seed: 7 },
+      },
+      initialParameters: createParams(0.5),
+    },
+    { scope: { generation: 1, attempt: 1 }, cancellation: { aborted: false } },
+  );
+
+  assert.deepEqual(backend.setStyle('studio.style.liquid-horizon.v1'), { ok: true, value: undefined });
+  assert.equal(backend.telemetry().activeShaders, 2);
+  assert.deepEqual(prep.value.draw(0.5), { ok: true, value: undefined });
+
+  // Неизвестная стилистика отклоняется, текущая остаётся активной.
+  assert.equal(backend.setStyle('untrusted.evil.v1').ok, false);
+  await prep.value.dispose();
+
+  // Негативные кейсы валидации defineVisualStyle / createStyleCatalog.
+  assert.equal(defineVisualStyle({ id: FOUNDATION_SHADER_ID, fragment: customFragment }).ok, false);
+  assert.equal(defineVisualStyle({ id: '__proto__', fragment: customFragment }).ok, false);
+  assert.equal(defineVisualStyle({ id: 'studio.bad.v1', fragment: 'void main(){}' }).ok, false);
+  assert.equal(defineVisualStyle({ id: 'studio.big.v1', fragment: `#version 300 es\n${'a'.repeat(GRAPHICS_LIMITS.maxShaderSourceBytes)}` }).ok, false);
+  assert.equal(defineVisualStyle({ id: 'studio.badu.v1', fragment: customFragment, extraUniforms: ['1invalid'] }).ok, false);
+  assert.equal(createStyleCatalog([defined.value, defined.value]).ok, false);
 });

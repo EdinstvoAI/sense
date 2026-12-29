@@ -7,12 +7,14 @@ const {
   compareSceneSignatures,
   computeSceneStructuralSignature,
   createSeededRng,
+  createVisualTheme,
   evaluateSceneAt,
   exportScene,
   importScene,
   migrateScene,
   utf8ByteLength,
   validateScene,
+  validateVisualTheme,
 } = require('./.generated/scenes/src/index.js');
 const { createPublicEngine } = require('./.generated/sdk/src/index.js');
 
@@ -392,4 +394,81 @@ test('Композиция конструктора SceneCompositionV1: вали
   });
   assert.equal(validateScene(validScene({ composition: badGetter })).ok, false);
   assert.equal(called, false);
+});
+
+test('Кастомные темы VisualThemeV1: createVisualTheme (hex + RGB), сериализация в SceneV1 и негативные кейсы', () => {
+  const created = createVisualTheme({
+    name: 'Terracotta Dawn',
+    surface: '#FBF5EE',
+    primary: '#D95D39',
+    secondary: '#F1A208',
+    highlight: '#FFF8E7',
+    shadow: [0.18, 0.08, 0.06],
+    grain: 0.42,
+    contrast: 0.72,
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.value.version, 1);
+  assert.equal(created.value.name, 'Terracotta Dawn');
+  assert.ok(Math.abs(created.value.primary[0] - 0xD9 / 255) < 1e-6);
+  assert.equal(Object.isFrozen(created.value), true);
+  assert.equal(Object.isFrozen(created.value.primary), true);
+
+  // Кастомная тема сохраняется в SceneV1.composition.theme и переживает exportScene -> importScene.
+  const sceneWithTheme = validScene({
+    composition: {
+      background: 'silk-veil',
+      motif: 'pastel-smoke',
+      optics: 'paper-grain',
+      instrument: 'felt-piano',
+      motifCount: 2,
+      theme: created.value,
+    },
+  });
+  const exported = exportScene(sceneWithTheme);
+  assert.equal(exported.ok, true);
+  const restored = importScene(exported.value);
+  assert.equal(restored.ok, true);
+  assert.deepEqual(restored.value.composition.theme, created.value);
+
+  // Негативные сценарии: невалидный hex, выход за [0, 1], NaN, управляющие символы в имени, лишние поля, геттер.
+  assert.equal(createVisualTheme({
+    surface: 'javascript:alert(1)',
+    primary: '#000',
+    secondary: '#111',
+    highlight: '#fff',
+    shadow: '#222',
+  }).ok, false);
+  assert.equal(createVisualTheme({
+    surface: [1.2, 0, 0],
+    primary: '#000',
+    secondary: '#111',
+    highlight: '#fff',
+    shadow: '#222',
+  }).ok, false);
+  assert.equal(createVisualTheme({
+    surface: [Number.NaN, 0, 0],
+    primary: '#000',
+    secondary: '#111',
+    highlight: '#fff',
+    shadow: '#222',
+  }).ok, false);
+  assert.equal(createVisualTheme({
+    name: 'bad\u0000name',
+    surface: '#fff',
+    primary: '#000',
+    secondary: '#111',
+    highlight: '#fff',
+    shadow: '#222',
+  }).ok, false);
+  assert.equal(validateVisualTheme({ ...created.value, injected: 'glsl' }).ok, false);
+
+  let getterTriggered = false;
+  const evilTheme = { ...created.value };
+  Object.defineProperty(evilTheme, 'primary', {
+    enumerable: true,
+    get() { getterTriggered = true; return [0, 0, 0]; },
+  });
+  assert.equal(validateVisualTheme(evilTheme).ok, false);
+  assert.equal(getterTriggered, false);
 });

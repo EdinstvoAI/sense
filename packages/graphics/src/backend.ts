@@ -2,7 +2,7 @@ import { createCssFallbackBackend, interpolateParametersAt, resolveVisualComposi
 import type { ManagedGraphicsBackend } from './fallback.js';
 import { createQualityController, probeGraphicsCapabilities } from './quality.js';
 import { createResourceManager } from './resources.js';
-import { FOUNDATION_SHADER_ID, TRUSTED_SHADER_CATALOG, createShaderManager } from './shaders.js';
+import { FOUNDATION_SHADER_ID, TRUSTED_SHADER_CATALOG, createShaderManager, createStyleCatalog } from './shaders.js';
 import type { CompiledShaderProgram, TrustedShaderSource } from './shaders.js';
 import {
   DEFAULT_VISUAL_COMPOSITION,
@@ -26,6 +26,7 @@ import type {
   SessionSeconds,
   SessionStart,
   VisualComposition,
+  VisualThemeV1,
   WebGL2LikeContext,
 } from './types.js';
 
@@ -38,6 +39,8 @@ export interface GraphicsBackendOptions {
   readonly composition?: Partial<VisualComposition>;
   readonly cssFallbackSurface?: CssFallbackSurface;
   readonly shaderCatalog?: Readonly<Record<string, TrustedShaderSource>>;
+  /** Дополнительные кастомные визуальные стилистики, созданные через defineVisualStyle(). */
+  readonly styles?: readonly TrustedShaderSource[];
   readonly nowMs?: () => number;
   readonly degradeAfterFrames?: number;
   readonly recoverAfterFrames?: number;
@@ -103,6 +106,12 @@ export function createGraphicsBackend(options: GraphicsBackendOptions): ManagedG
       setComposition(): Result<void, EngineError> {
         return { ok: false, error: { code: 'unsupported-device' } };
       },
+      setTheme(): Result<void, EngineError> {
+        return { ok: false, error: { code: 'unsupported-device' } };
+      },
+      setStyle(): Result<void, EngineError> {
+        return { ok: false, error: { code: 'unsupported-device' } };
+      },
       setViewport(): Result<void, EngineError> {
         return { ok: false, error: { code: 'unsupported-device' } };
       },
@@ -118,7 +127,15 @@ export function createGraphicsBackend(options: GraphicsBackendOptions): ManagedG
     devicePixelRatio: options.devicePixelRatio,
     reducedMotion: options.reducedMotion,
   });
-  const shaderManager = createShaderManager(ctxGl, options.shaderCatalog ?? TRUSTED_SHADER_CATALOG);
+  const resolvedCatalog = (() => {
+    if (options.shaderCatalog) return options.shaderCatalog;
+    if (options.styles && options.styles.length > 0) {
+      const built = createStyleCatalog(options.styles);
+      if (built.ok) return built.value;
+    }
+    return TRUSTED_SHADER_CATALOG;
+  })();
+  const shaderManager = createShaderManager(ctxGl, resolvedCatalog);
   const resourceManager = createResourceManager(ctxGl);
   const quality = createQualityController({
     capabilities,
@@ -284,7 +301,8 @@ export function createGraphicsBackend(options: GraphicsBackendOptions): ManagedG
           const renderH = Math.max(1, Math.round(logicalHeight * prof.resolutionScale));
 
           gl.viewport(0, 0, renderW, renderH);
-          gl.clearColor(0.97, 0.97, 0.99, 1.0);
+          const clearSurface = composition.theme ? composition.theme.surface : ([0.97, 0.97, 0.99] as const);
+          gl.clearColor(clearSurface[0], clearSurface[1], clearSurface[2], 1.0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.useProgram(activeCompiled.program);
 
@@ -301,6 +319,22 @@ export function createGraphicsBackend(options: GraphicsBackendOptions): ManagedG
             const motifIdx = Math.max(0, VISUAL_MOTIF_IDS.indexOf(composition.motif));
             const opticsIdx = Math.max(0, VISUAL_OPTICS_IDS.indexOf(composition.optics));
             gl.uniform4f(u.u_layers, bgIdx, motifIdx, opticsIdx, composition.motifCount);
+          }
+          if (u.u_themeSurface !== undefined && u.u_themeSurface !== null) {
+            const th = composition.theme;
+            if (th) {
+              gl.uniform4f(u.u_themeSurface, th.surface[0], th.surface[1], th.surface[2], 1.0);
+              gl.uniform4f(u.u_themePrimary, th.primary[0], th.primary[1], th.primary[2], th.grain);
+              gl.uniform4f(u.u_themeSecondary, th.secondary[0], th.secondary[1], th.secondary[2], th.contrast);
+              gl.uniform4f(u.u_themeHighlight, th.highlight[0], th.highlight[1], th.highlight[2], 0.0);
+              gl.uniform4f(u.u_themeShadow, th.shadow[0], th.shadow[1], th.shadow[2], 0.0);
+            } else {
+              gl.uniform4f(u.u_themeSurface, 0.0, 0.0, 0.0, 0.0);
+              gl.uniform4f(u.u_themePrimary, 0.0, 0.0, 0.0, 0.35);
+              gl.uniform4f(u.u_themeSecondary, 0.0, 0.0, 0.0, 0.55);
+              gl.uniform4f(u.u_themeHighlight, 0.0, 0.0, 0.0, 0.0);
+              gl.uniform4f(u.u_themeShadow, 0.0, 0.0, 0.0, 0.0);
+            }
           }
 
           gl.bindVertexArray(activeVao);
@@ -336,6 +370,28 @@ export function createGraphicsBackend(options: GraphicsBackendOptions): ManagedG
       const next = resolveVisualComposition(composition, patch);
       if (!next.ok) return next;
       composition = next.value;
+      return { ok: true, value: undefined };
+    },
+
+    setTheme(theme: VisualThemeV1 | null): Result<void, EngineError> {
+      const next = resolveVisualComposition(composition, { theme });
+      if (!next.ok) return next;
+      composition = next.value;
+      return { ok: true, value: undefined };
+    },
+
+    setStyle(styleId: string): Result<void, EngineError> {
+      if (!shaderManager.hasTrustedProgram(styleId)) {
+        return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: styleId } };
+      }
+      if (contextLost || ctxGl.isContextLost()) {
+        activeProgramId = styleId;
+        return { ok: true, value: undefined };
+      }
+      const compiled = shaderManager.precompile(styleId);
+      if (!compiled.ok) return compiled;
+      activeProgramId = styleId;
+      activeCompiled = compiled.value;
       return { ok: true, value: undefined };
     },
 

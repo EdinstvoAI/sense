@@ -9,9 +9,11 @@ import type {
   PreparedGraphics,
   ProfilePlan,
   Result,
+  RgbColor,
   SemanticParameters,
   SessionSeconds,
   SessionStart,
+  VisualThemeV1,
 } from '../../runtime/src/index.js';
 
 export type {
@@ -25,9 +27,11 @@ export type {
   PreparedGraphics,
   ProfilePlan,
   Result,
+  RgbColor,
   SemanticParameters,
   SessionSeconds,
   SessionStart,
+  VisualThemeV1,
 };
 
 export const GRAPHICS_LIMITS = Object.freeze({
@@ -78,6 +82,7 @@ export interface VisualComposition {
   readonly motif: VisualMotifId;
   readonly optics: VisualOpticsId;
   readonly motifCount: number;
+  readonly theme?: VisualThemeV1 | null;
 }
 
 export const DEFAULT_VISUAL_COMPOSITION: VisualComposition = Object.freeze({

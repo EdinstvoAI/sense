@@ -5,10 +5,12 @@ export type {
   GraphicsTelemetry,
   QualityProfile,
   QualityTier,
+  RgbColor,
   VisualBackgroundId,
   VisualComposition,
   VisualMotifId,
   VisualOpticsId,
+  VisualThemeV1,
   WebGL2LikeContext,
 } from './types.js';
 export {
@@ -23,11 +25,16 @@ export type {
   CompiledShaderProgram,
   ShaderManager,
   TrustedShaderSource,
+  VisualStyleInput,
 } from './shaders.js';
 export {
   FOUNDATION_SHADER_ID,
+  FOUNDATION_UNIFORMS,
+  FOUNDATION_VERTEX_GLSL,
   TRUSTED_SHADER_CATALOG,
   createShaderManager,
+  createStyleCatalog,
+  defineVisualStyle,
   isTrustedShaderProgram,
 } from './shaders.js';
 

@@ -1,3 +1,4 @@
+import { validateVisualTheme } from '../../runtime/src/index.js';
 import { createQualityController } from './quality.js';
 import {
   DEFAULT_VISUAL_COMPOSITION,
@@ -17,6 +18,7 @@ import type {
   PreparedGraphics,
   ProfilePlan,
   Result,
+  RgbColor,
   SemanticParameters,
   SessionSeconds,
   SessionStart,
@@ -24,6 +26,7 @@ import type {
   VisualComposition,
   VisualMotifId,
   VisualOpticsId,
+  VisualThemeV1,
 } from './types.js';
 
 export interface CssFallbackBackendOptions {
@@ -35,9 +38,18 @@ export interface CssFallbackBackendOptions {
 export interface ManagedGraphicsBackend extends GraphicsBackend {
   telemetry(): GraphicsTelemetry;
   setComposition(composition: Partial<VisualComposition>): Result<void, EngineError>;
+  setTheme(theme: VisualThemeV1 | null): Result<void, EngineError>;
+  setStyle(styleId: string): Result<void, EngineError>;
   setViewport(width: number, height: number, devicePixelRatio?: number): Result<void, EngineError>;
   handleContextLost(): void;
   handleContextRestored(): Result<void, EngineError>;
+}
+
+function rgbToCss(rgb: RgbColor): string {
+  const r = Math.round(rgb[0] * 255);
+  const g = Math.round(rgb[1] * 255);
+  const b = Math.round(rgb[2] * 255);
+  return `rgb(${r} ${g} ${b})`;
 }
 
 export function resolveVisualComposition(
@@ -49,6 +61,7 @@ export function resolveVisualComposition(
   let motif: VisualMotifId = current.motif;
   let optics: VisualOpticsId = current.optics;
   let motifCount: number = current.motifCount;
+  let theme: VisualThemeV1 | undefined = current.theme ?? undefined;
 
   if (patch.background !== undefined) {
     const found = VISUAL_BACKGROUND_IDS.find((id) => id === patch.background);
@@ -82,7 +95,27 @@ export function resolveVisualComposition(
     }
     motifCount = patch.motifCount;
   }
-  return { ok: true, value: Object.freeze({ background, motif, optics, motifCount }) };
+  if (patch.theme !== undefined) {
+    if (patch.theme === null) {
+      theme = undefined;
+    } else {
+      const validated = validateVisualTheme(patch.theme, '$.composition.theme');
+      if (!validated.ok) {
+        return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: `theme:${validated.error.reason}` } };
+      }
+      theme = validated.value;
+    }
+  }
+  return {
+    ok: true,
+    value: Object.freeze({
+      background,
+      motif,
+      optics,
+      motifCount,
+      ...(theme !== undefined ? { theme } : {}),
+    }),
+  };
 }
 
 function lerpParam(from: number, to: number, t: number): number {
@@ -209,14 +242,22 @@ export function createCssFallbackBackend(options: CssFallbackBackendOptions): Ma
             pendingTransition = null;
           }
 
-          const hue = Math.round(215 - p.warmth * 195);
-          const sat = Math.round(35 + p.energy * 45);
-          const light = Math.round(78 - p.depth * 24);
           const pulse = 50 + Math.sin(at * (0.8 + p.rhythm * 2.4)) * (6 + p.motion * 10);
-          surface.setStyle(
-            'background',
-            `radial-gradient(circle at 50% 50%, hsl(${hue} ${sat}% ${light}%) 0%, hsl(${hue} ${Math.max(15, sat - 15)}% 96%) ${pulse.toFixed(1)}%)`,
-          );
+          if (composition.theme) {
+            const t = composition.theme;
+            surface.setStyle(
+              'background',
+              `radial-gradient(circle at 50% 50%, ${rgbToCss(t.highlight)} 0%, ${rgbToCss(t.primary)} ${(pulse * 0.55).toFixed(1)}%, ${rgbToCss(t.secondary)} ${pulse.toFixed(1)}%, ${rgbToCss(t.surface)} 100%)`,
+            );
+          } else {
+            const hue = Math.round(215 - p.warmth * 195);
+            const sat = Math.round(35 + p.energy * 45);
+            const light = Math.round(78 - p.depth * 24);
+            surface.setStyle(
+              'background',
+              `radial-gradient(circle at 50% 50%, hsl(${hue} ${sat}% ${light}%) 0%, hsl(${hue} ${Math.max(15, sat - 15)}% 96%) ${pulse.toFixed(1)}%)`,
+            );
+          }
           drawCalls += 1;
           return { ok: true, value: undefined };
         },
@@ -238,6 +279,18 @@ export function createCssFallbackBackend(options: CssFallbackBackendOptions): Ma
       if (!next.ok) return next;
       composition = next.value;
       return { ok: true, value: undefined };
+    },
+
+    setTheme(theme: VisualThemeV1 | null): Result<void, EngineError> {
+      const next = resolveVisualComposition(composition, { theme });
+      if (!next.ok) return next;
+      composition = next.value;
+      return { ok: true, value: undefined };
+    },
+
+    setStyle(): Result<void, EngineError> {
+      // CSS-fallback не исполняет пользовательские GLSL-стилистики.
+      return { ok: false, error: { code: 'unsupported-device' } };
     },
 
     setViewport(width: number, height: number): Result<void, EngineError> {

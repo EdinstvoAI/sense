@@ -14,9 +14,110 @@ export const SCENE_LIMITS = Object.freeze({
   minMotifCount: 1,
   maxMotifCount: 5,
   maxThemeNameLength: 48,
+  maxLayers: 8,
+  maxLayerSymmetry: 12,
 } as const);
 
 export const VISUAL_THEME_SCHEMA_VERSION = 1 as const;
+export const VISUAL_EFFECTS_SCHEMA_VERSION = 1 as const;
+export const LAYER_STACK_SCHEMA_VERSION = 1 as const;
+
+export const VISUAL_LAYER_KINDS = Object.freeze([
+  'gradient', 'shape', 'ribbon', 'glow',
+] as const);
+
+export type VisualLayerKind = typeof VISUAL_LAYER_KINDS[number];
+
+export const SHAPE_PRIMITIVE_KINDS = Object.freeze([
+  'circle', 'ellipse', 'petal', 'stem', 'ring', 'wave',
+] as const);
+
+export type ShapePrimitiveKind = typeof SHAPE_PRIMITIVE_KINDS[number];
+
+/**
+ * Пакет оптических пост-эффектов, применяемый поверх любой сцены, темы или стека слоёв.
+ */
+export interface VisualEffectsV1 {
+  readonly version: 1;
+  /** Аналоговое плёночное зерно + диффузия границ (аэрография), 0..1. */
+  readonly grain: number;
+  /** Мягкий оптический блум светлых областей, 0..1. */
+  readonly bloom: number;
+  /** Сглаживание и воздушное растворение краёв, 0..1. */
+  readonly soften: number;
+  /** Преломление рифлёного/матового стекла, 0..1. */
+  readonly glass: number;
+  /** Деликатные 4-лучевые звёздные блики, 0..1. */
+  readonly starlight: number;
+  /** Мягкая оптическая глубина по краям (виньетка), 0..1. */
+  readonly vignette: number;
+  /** Опциональное органическое вливание цветов между пересекающимися объектами/слоями (0..1, по умолчанию 0). */
+  readonly colorBlend: number;
+}
+
+export interface VisualEffectsInput {
+  readonly version?: 1;
+  readonly grain?: number;
+  readonly bloom?: number;
+  readonly soften?: number;
+  readonly glass?: number;
+  readonly starlight?: number;
+  readonly vignette?: number;
+  readonly colorBlend?: number;
+}
+
+export const DEFAULT_VISUAL_EFFECTS: VisualEffectsV1 = Object.freeze({
+  version: 1,
+  grain: 0.38,
+  bloom: 0.32,
+  soften: 0.35,
+  glass: 0,
+  starlight: 0,
+  vignette: 0.12,
+  colorBlend: 0,
+});
+
+/** Один декларативный слой в системе слоёв LayerStackV1. */
+export interface VisualLayerV1 {
+  readonly kind: VisualLayerKind;
+  readonly shape?: ShapePrimitiveKind;
+  readonly x: number;
+  readonly y: number;
+  readonly scaleX: number;
+  readonly scaleY: number;
+  readonly angle: number;
+  readonly opacity: number;
+  /** Размытие / edge-dissolve / depth-blur конкретного слоя (0..1). */
+  readonly blur: number;
+  /** Внутреннее subsurface-свечение слоя (0..1). */
+  readonly glow: number;
+  /** Радиальная симметрия экземпляров формы (1..12). */
+  readonly symmetry: number;
+  readonly colorA: RgbColor;
+  readonly colorB: RgbColor;
+}
+
+export interface VisualLayerInput {
+  readonly kind: VisualLayerKind;
+  readonly shape?: ShapePrimitiveKind;
+  readonly x?: number;
+  readonly y?: number;
+  readonly scaleX?: number;
+  readonly scaleY?: number;
+  readonly angle?: number;
+  readonly opacity?: number;
+  readonly blur?: number;
+  readonly glow?: number;
+  readonly symmetry?: number;
+  readonly colorA: ColorInput;
+  readonly colorB?: ColorInput;
+}
+
+/** Декларативный стек из 1..8 слоёв с индивидуальными эффектами (blur, glow, symmetry). */
+export interface LayerStackV1 {
+  readonly version: 1;
+  readonly layers: readonly VisualLayerV1[];
+}
 
 /** Нормализованный sRGB-цвет с компонентами в диапазоне [0, 1]. */
 export type RgbColor = readonly [number, number, number];
@@ -105,6 +206,10 @@ export interface SceneCompositionV1 {
   readonly motifCount?: number;
   /** Опциональная кастомная цветовая тема (VisualThemeV1), применяемая поверх всех слоёв. */
   readonly theme?: VisualThemeV1;
+  /** Опциональный пакет оптических эффектов (grain, bloom, soften, glass, starlight, vignette). */
+  readonly effects?: VisualEffectsV1;
+  /** Опциональный пользовательский стек из 1..8 слоёв (gradient, shape, ribbon, glow). */
+  readonly layers?: LayerStackV1;
 }
 
 export const DEFAULT_SCENE_COMPOSITION: SceneCompositionV1 = Object.freeze({
@@ -150,7 +255,16 @@ const CONTEXT_FIELDS = ['version', 'profile', 'parameters'] as const;
 const SCENE_REQUIRED_FIELDS = ['version', 'context', 'seed'] as const;
 const SCENE_ALLOWED_FIELDS = new Set<PropertyKey>(['version', 'context', 'seed', 'timeline', 'composition']);
 const COMPOSITION_FIELDS = ['background', 'motif', 'optics', 'instrument'] as const;
-const COMPOSITION_ALLOWED_FIELDS = new Set<PropertyKey>(['background', 'motif', 'optics', 'instrument', 'motifCount', 'theme']);
+const COMPOSITION_ALLOWED_FIELDS = new Set<PropertyKey>([
+  'background', 'motif', 'optics', 'instrument', 'motifCount', 'theme', 'effects', 'layers',
+]);
+const EFFECTS_ALLOWED_FIELDS = new Set<PropertyKey>([
+  'version', 'grain', 'bloom', 'soften', 'glass', 'starlight', 'vignette', 'colorBlend',
+]);
+const LAYER_STACK_ALLOWED_FIELDS = new Set<PropertyKey>(['version', 'layers']);
+const LAYER_ALLOWED_FIELDS = new Set<PropertyKey>([
+  'kind', 'shape', 'x', 'y', 'scaleX', 'scaleY', 'angle', 'opacity', 'blur', 'glow', 'symmetry', 'colorA', 'colorB',
+]);
 const THEME_COLOR_FIELDS = ['surface', 'primary', 'secondary', 'highlight', 'shadow'] as const;
 const THEME_ALLOWED_FIELDS = new Set<PropertyKey>([
   'version', 'name', 'surface', 'primary', 'secondary', 'highlight', 'shadow', 'grain', 'contrast',
@@ -473,6 +587,310 @@ export function validateVisualTheme(
   return validateThemeCore(input, path, { allowHex: false, allowDefaults: false });
 }
 
+function validateEffectsCore(
+  input: unknown,
+  path: string,
+  allowDefaults: boolean,
+): Result<VisualEffectsV1, InvalidInput> {
+  try {
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+      return invalidInput(path, 'expected-record');
+    }
+    const proto: unknown = Object.getPrototypeOf(input);
+    if (proto !== Object.prototype && proto !== null) {
+      return invalidInput(path, 'expected-record');
+    }
+    const record = input as Record<string, unknown>;
+    for (const key of Reflect.ownKeys(record)) {
+      if (!EFFECTS_ALLOWED_FIELDS.has(key)) {
+        const suffix = typeof key === 'string' ? `[${JSON.stringify(key)}]` : '';
+        return invalidInput(`${path}${suffix}`, 'unexpected-field');
+      }
+    }
+    const vDesc = Object.getOwnPropertyDescriptor(record, 'version');
+    if (vDesc !== undefined) {
+      if (!vDesc.enumerable || !Object.hasOwn(vDesc, 'value')) {
+        return invalidInput(`${path}.version`, 'invalid-property');
+      }
+      if (vDesc.value !== undefined && vDesc.value !== VISUAL_EFFECTS_SCHEMA_VERSION) {
+        return invalidInput(`${path}.version`, 'invalid-version');
+      }
+      if (!allowDefaults && vDesc.value !== VISUAL_EFFECTS_SCHEMA_VERSION) {
+        return invalidInput(`${path}.version`, 'invalid-version');
+      }
+    } else if (!allowDefaults) {
+      return invalidInput(`${path}.version`, 'missing-field');
+    }
+
+    const readScalar = (
+      field: 'grain' | 'bloom' | 'soften' | 'glass' | 'starlight' | 'vignette' | 'colorBlend',
+      fallback: number,
+    ): Result<number, InvalidInput> => {
+      const desc = Object.getOwnPropertyDescriptor(record, field);
+      if (desc === undefined || desc.value === undefined) {
+        if (desc !== undefined && (!desc.enumerable || !Object.hasOwn(desc, 'value'))) {
+          return invalidInput(`${path}.${field}`, 'invalid-property');
+        }
+        return allowDefaults ? { ok: true, value: fallback } : invalidInput(`${path}.${field}`, 'missing-field');
+      }
+      if (!desc.enumerable || !Object.hasOwn(desc, 'value')) {
+        return invalidInput(`${path}.${field}`, 'invalid-property');
+      }
+      const val = desc.value;
+      if (typeof val !== 'number') return invalidInput(`${path}.${field}`, 'expected-number');
+      if (!Number.isFinite(val)) return invalidInput(`${path}.${field}`, 'non-finite');
+      if (val < 0 || val > 1) return invalidInput(`${path}.${field}`, 'out-of-range');
+      return { ok: true, value: normalizeZero(val) };
+    };
+
+    const grain = readScalar('grain', DEFAULT_VISUAL_EFFECTS.grain);
+    if (!grain.ok) return grain;
+    const bloom = readScalar('bloom', DEFAULT_VISUAL_EFFECTS.bloom);
+    if (!bloom.ok) return bloom;
+    const soften = readScalar('soften', DEFAULT_VISUAL_EFFECTS.soften);
+    if (!soften.ok) return soften;
+    const glass = readScalar('glass', DEFAULT_VISUAL_EFFECTS.glass);
+    if (!glass.ok) return glass;
+    const starlight = readScalar('starlight', DEFAULT_VISUAL_EFFECTS.starlight);
+    if (!starlight.ok) return starlight;
+    const vignette = readScalar('vignette', DEFAULT_VISUAL_EFFECTS.vignette);
+    if (!vignette.ok) return vignette;
+    const colorBlend = readScalar('colorBlend', DEFAULT_VISUAL_EFFECTS.colorBlend);
+    if (!colorBlend.ok) return colorBlend;
+
+    return {
+      ok: true,
+      value: Object.freeze({
+        version: VISUAL_EFFECTS_SCHEMA_VERSION,
+        grain: grain.value,
+        bloom: bloom.value,
+        soften: soften.value,
+        glass: glass.value,
+        starlight: starlight.value,
+        vignette: vignette.value,
+        colorBlend: colorBlend.value,
+      }),
+    };
+  } catch {
+    return invalidInput(path, 'unreadable-record');
+  }
+}
+
+export function createVisualEffects(
+  input: VisualEffectsInput = {},
+  path = '$.effects',
+): Result<VisualEffectsV1, InvalidInput> {
+  return validateEffectsCore(input, path, true);
+}
+
+export function validateVisualEffects(
+  input: unknown,
+  path = '$.effects',
+): Result<VisualEffectsV1, InvalidInput> {
+  return validateEffectsCore(input, path, false);
+}
+
+function validateLayerItem(
+  input: unknown,
+  path: string,
+  options: { readonly allowHex: boolean; readonly allowDefaults: boolean },
+): Result<VisualLayerV1, InvalidInput> {
+  try {
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+      return invalidInput(path, 'expected-record');
+    }
+    const proto: unknown = Object.getPrototypeOf(input);
+    if (proto !== Object.prototype && proto !== null) {
+      return invalidInput(path, 'expected-record');
+    }
+    const record = input as Record<string, unknown>;
+    for (const key of Reflect.ownKeys(record)) {
+      if (!LAYER_ALLOWED_FIELDS.has(key)) {
+        const suffix = typeof key === 'string' ? `[${JSON.stringify(key)}]` : '';
+        return invalidInput(`${path}${suffix}`, 'unexpected-field');
+      }
+    }
+
+    const kindDesc = Object.getOwnPropertyDescriptor(record, 'kind');
+    if (!kindDesc || !kindDesc.enumerable || !Object.hasOwn(kindDesc, 'value')) {
+      return invalidInput(`${path}.kind`, 'missing-field');
+    }
+    const kind = VISUAL_LAYER_KINDS.find((k) => k === kindDesc.value);
+    if (!kind) return invalidInput(`${path}.kind`, 'invalid-property');
+
+    let shape: ShapePrimitiveKind | undefined;
+    const shapeDesc = Object.getOwnPropertyDescriptor(record, 'shape');
+    if (shapeDesc !== undefined && shapeDesc.value !== undefined) {
+      if (!shapeDesc.enumerable || !Object.hasOwn(shapeDesc, 'value')) {
+        return invalidInput(`${path}.shape`, 'invalid-property');
+      }
+      const found = SHAPE_PRIMITIVE_KINDS.find((s) => s === shapeDesc.value);
+      if (!found) return invalidInput(`${path}.shape`, 'invalid-property');
+      shape = found;
+    } else if (kind === 'shape') {
+      shape = options.allowDefaults ? 'circle' : undefined;
+      if (!shape) return invalidInput(`${path}.shape`, 'missing-field');
+    }
+
+    const readNum = (
+      field: string,
+      min: number,
+      max: number,
+      fallback: number,
+      isInt = false,
+    ): Result<number, InvalidInput> => {
+      const desc = Object.getOwnPropertyDescriptor(record, field);
+      if (desc === undefined || desc.value === undefined) {
+        if (desc !== undefined && (!desc.enumerable || !Object.hasOwn(desc, 'value'))) {
+          return invalidInput(`${path}.${field}`, 'invalid-property');
+        }
+        return options.allowDefaults
+          ? { ok: true, value: fallback }
+          : invalidInput(`${path}.${field}`, 'missing-field');
+      }
+      if (!desc.enumerable || !Object.hasOwn(desc, 'value')) {
+        return invalidInput(`${path}.${field}`, 'invalid-property');
+      }
+      const v = desc.value;
+      if (typeof v !== 'number') return invalidInput(`${path}.${field}`, 'expected-number');
+      if (!Number.isFinite(v)) return invalidInput(`${path}.${field}`, 'non-finite');
+      if (v < min || v > max || (isInt && !Number.isInteger(v))) {
+        return invalidInput(`${path}.${field}`, 'out-of-range');
+      }
+      return { ok: true, value: normalizeZero(v) };
+    };
+
+    const x = readNum('x', -1.5, 1.5, 0); if (!x.ok) return x;
+    const y = readNum('y', -1.5, 1.5, 0); if (!y.ok) return y;
+    const scaleX = readNum('scaleX', 0.05, 3.0, 0.45); if (!scaleX.ok) return scaleX;
+    const scaleY = readNum('scaleY', 0.05, 3.0, 0.45); if (!scaleY.ok) return scaleY;
+    const angle = readNum('angle', -6.3, 6.3, 0); if (!angle.ok) return angle;
+    const opacity = readNum('opacity', 0, 1, 1); if (!opacity.ok) return opacity;
+    const blur = readNum('blur', 0, 1, 0.35); if (!blur.ok) return blur;
+    const glow = readNum('glow', 0, 1, 0.30); if (!glow.ok) return glow;
+    const symmetry = readNum('symmetry', 1, SCENE_LIMITS.maxLayerSymmetry, 1, true); if (!symmetry.ok) return symmetry;
+
+    const colADesc = Object.getOwnPropertyDescriptor(record, 'colorA');
+    if (!colADesc || !colADesc.enumerable || !Object.hasOwn(colADesc, 'value')) {
+      return invalidInput(`${path}.colorA`, 'missing-field');
+    }
+    const colorA = parseColorInput(colADesc.value, `${path}.colorA`, options.allowHex);
+    if (!colorA.ok) return colorA;
+
+    const colBDesc = Object.getOwnPropertyDescriptor(record, 'colorB');
+    let colorB: RgbColor;
+    if (colBDesc === undefined || colBDesc.value === undefined) {
+      if (colBDesc !== undefined && (!colBDesc.enumerable || !Object.hasOwn(colBDesc, 'value'))) {
+        return invalidInput(`${path}.colorB`, 'invalid-property');
+      }
+      if (!options.allowDefaults) return invalidInput(`${path}.colorB`, 'missing-field');
+      colorB = colorA.value;
+    } else {
+      if (!colBDesc.enumerable || !Object.hasOwn(colBDesc, 'value')) {
+        return invalidInput(`${path}.colorB`, 'invalid-property');
+      }
+      const parsedB = parseColorInput(colBDesc.value, `${path}.colorB`, options.allowHex);
+      if (!parsedB.ok) return parsedB;
+      colorB = parsedB.value;
+    }
+
+    return {
+      ok: true,
+      value: Object.freeze({
+        kind,
+        ...(shape !== undefined ? { shape } : {}),
+        x: x.value,
+        y: y.value,
+        scaleX: scaleX.value,
+        scaleY: scaleY.value,
+        angle: angle.value,
+        opacity: opacity.value,
+        blur: blur.value,
+        glow: glow.value,
+        symmetry: symmetry.value,
+        colorA: colorA.value,
+        colorB,
+      }),
+    };
+  } catch {
+    return invalidInput(path, 'unreadable-record');
+  }
+}
+
+export function createLayerStack(
+  layers: readonly VisualLayerInput[],
+  path = '$.layers',
+): Result<LayerStackV1, InvalidInput> {
+  if (!Array.isArray(layers) || layers.length === 0 || layers.length > SCENE_LIMITS.maxLayers) {
+    return invalidInput(path, 'out-of-range');
+  }
+  const out: VisualLayerV1[] = [];
+  for (let i = 0; i < layers.length; i += 1) {
+    const item = validateLayerItem(layers[i], `${path}[${i}]`, { allowHex: true, allowDefaults: true });
+    if (!item.ok) return item;
+    out.push(item.value);
+  }
+  return {
+    ok: true,
+    value: Object.freeze({
+      version: LAYER_STACK_SCHEMA_VERSION,
+      layers: Object.freeze(out),
+    }),
+  };
+}
+
+export function validateLayerStack(
+  input: unknown,
+  path = '$.layers',
+): Result<LayerStackV1, InvalidInput> {
+  try {
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+      return invalidInput(path, 'expected-record');
+    }
+    const proto: unknown = Object.getPrototypeOf(input);
+    if (proto !== Object.prototype && proto !== null) {
+      return invalidInput(path, 'expected-record');
+    }
+    const record = input as Record<string, unknown>;
+    for (const key of Reflect.ownKeys(record)) {
+      if (!LAYER_STACK_ALLOWED_FIELDS.has(key)) {
+        const suffix = typeof key === 'string' ? `[${JSON.stringify(key)}]` : '';
+        return invalidInput(`${path}${suffix}`, 'unexpected-field');
+      }
+    }
+    const vDesc = Object.getOwnPropertyDescriptor(record, 'version');
+    if (!vDesc || !vDesc.enumerable || !Object.hasOwn(vDesc, 'value') || vDesc.value !== LAYER_STACK_SCHEMA_VERSION) {
+      return invalidInput(`${path}.version`, 'invalid-version');
+    }
+    const lDesc = Object.getOwnPropertyDescriptor(record, 'layers');
+    if (!lDesc || !lDesc.enumerable || !Object.hasOwn(lDesc, 'value') || !Array.isArray(lDesc.value)) {
+      return invalidInput(`${path}.layers`, 'invalid-property');
+    }
+    if (lDesc.value.length === 0 || lDesc.value.length > SCENE_LIMITS.maxLayers) {
+      return invalidInput(`${path}.layers`, 'out-of-range');
+    }
+    const out: VisualLayerV1[] = [];
+    for (let i = 0; i < lDesc.value.length; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(lDesc.value, i);
+      if (!desc || !desc.enumerable || !Object.hasOwn(desc, 'value')) {
+        return invalidInput(`${path}.layers[${i}]`, 'invalid-property');
+      }
+      const item = validateLayerItem(desc.value, `${path}.layers[${i}]`, { allowHex: false, allowDefaults: false });
+      if (!item.ok) return item;
+      out.push(item.value);
+    }
+    return {
+      ok: true,
+      value: Object.freeze({
+        version: LAYER_STACK_SCHEMA_VERSION,
+        layers: Object.freeze(out),
+      }),
+    };
+  } catch {
+    return invalidInput(path, 'unreadable-record');
+  }
+}
+
 export function validateSceneComposition(
   input: unknown,
   path = '$.composition',
@@ -531,6 +949,32 @@ export function validateSceneComposition(
       }
     }
 
+    let validatedEffects: VisualEffectsV1 | undefined;
+    const effDesc = Object.getOwnPropertyDescriptor(record, 'effects');
+    if (effDesc !== undefined) {
+      if (!effDesc.enumerable || !Object.hasOwn(effDesc, 'value')) {
+        return invalidInput(`${path}.effects`, 'invalid-property');
+      }
+      if (effDesc.value !== undefined) {
+        const parsedEff = validateVisualEffects(effDesc.value, `${path}.effects`);
+        if (!parsedEff.ok) return parsedEff;
+        validatedEffects = parsedEff.value;
+      }
+    }
+
+    let validatedLayers: LayerStackV1 | undefined;
+    const layersDesc = Object.getOwnPropertyDescriptor(record, 'layers');
+    if (layersDesc !== undefined) {
+      if (!layersDesc.enumerable || !Object.hasOwn(layersDesc, 'value')) {
+        return invalidInput(`${path}.layers`, 'invalid-property');
+      }
+      if (layersDesc.value !== undefined) {
+        const parsedLayers = validateLayerStack(layersDesc.value, `${path}.layers`);
+        if (!parsedLayers.ok) return parsedLayers;
+        validatedLayers = parsedLayers.value;
+      }
+    }
+
     return {
       ok: true,
       value: Object.freeze({
@@ -540,6 +984,8 @@ export function validateSceneComposition(
         instrument,
         ...(validatedCount !== undefined ? { motifCount: validatedCount } : {}),
         ...(validatedTheme !== undefined ? { theme: validatedTheme } : {}),
+        ...(validatedEffects !== undefined ? { effects: validatedEffects } : {}),
+        ...(validatedLayers !== undefined ? { layers: validatedLayers } : {}),
       }),
     };
   } catch {

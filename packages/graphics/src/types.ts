@@ -2,6 +2,7 @@ import type {
   AdapterNotice,
   EngineError,
   GraphicsBackend,
+  LayerStackV1,
   OperationContext,
   OperationScope,
   ParameterTransition,
@@ -13,6 +14,10 @@ import type {
   SemanticParameters,
   SessionSeconds,
   SessionStart,
+  ShapePrimitiveKind,
+  VisualEffectsV1,
+  VisualLayerKind,
+  VisualLayerV1,
   VisualThemeV1,
 } from '../../runtime/src/index.js';
 
@@ -20,6 +25,7 @@ export type {
   AdapterNotice,
   EngineError,
   GraphicsBackend,
+  LayerStackV1,
   OperationContext,
   OperationScope,
   ParameterTransition,
@@ -31,6 +37,10 @@ export type {
   SemanticParameters,
   SessionSeconds,
   SessionStart,
+  ShapePrimitiveKind,
+  VisualEffectsV1,
+  VisualLayerKind,
+  VisualLayerV1,
   VisualThemeV1,
 };
 
@@ -83,6 +93,8 @@ export interface VisualComposition {
   readonly optics: VisualOpticsId;
   readonly motifCount: number;
   readonly theme?: VisualThemeV1 | null;
+  readonly effects?: VisualEffectsV1 | null;
+  readonly layers?: LayerStackV1 | null;
 }
 
 export const DEFAULT_VISUAL_COMPOSITION: VisualComposition = Object.freeze({

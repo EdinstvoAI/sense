@@ -199,3 +199,13 @@
   - *Передавать произвольные CSS-переменные или фрагменты GLSL:* нарушает Security by Design, ломает нейтральную компиляцию и создаёт вектор DoS компилятора шейдеров.
   - *Добавлять `uniform3f` в `WebGL2LikeContext`:* ломает обратную совместимость существующих моков и адаптеров.
 - **Ссылки:** `packages/scenes/src/schema.ts`, `packages/scenes/src/serialization.ts`, `packages/graphics/src/{types,fallback,backend,shaders}.ts`, `docs/architecture/{scenes,graphics}.test.cjs`.
+
+## ADR-0012 — Система слоёв (`LayerStackV1`) и пакет оптических эффектов (`VisualEffectsV1`, `v0.3.4`)
+
+- **Статус:** принято
+- **Контекст:** Для создания собственных медитативных анимаций без написания GLSL (в духе многослойной плёночной аэрографии, тающих лепестков, стеблей в расфокусе, радужных шлейфов, звёздных бликов и преломления стекла) пользователям и разработчикам нужна простая декларативная модель слоёв с индивидуальными эффектами на слой (`blur`, `glow`, `symmetry`) и глобальный стек оптических пост-эффектов.
+- **Решение:**
+  1. Введён контракт `LayerStackV1` (`packages/scenes/src/schema.ts`): стек из 1..8 слоёв (`gradient`, `shape: circle | ellipse | petal | stem | ring | wave`, `ribbon`, `glow`), каждый со своими координатами, масштабом, углом, прозрачностью, `blur` (edge-dissolve / depth-blur), `glow` (subsurface-glow), `symmetry` (1..12) и двухцветным градиентом (`colorA`, `colorB`, принимают `#RGB`/`#RRGGBB` или `[r, g, b]`).
+  2. Введён пакет оптических пост-эффектов `VisualEffectsV1`: `grain` (аналоговое плёночное зерно + диффузия границ), `bloom` (мягкий оптический блум с filmic rolloff), `soften` (сглаживание краёв), `glass` (рифлёно-линзовое преломление стекла), `starlight` (деликатные 4-лучевые блики) и `vignette`.
+  3. Оба контракта опционально сохраняются в `SceneCompositionV1.{layers, effects}` (канонический `exportScene()`/`importScene()`, 100% обратная совместимость) и управляются на лету в `packages/graphics` через `graphics.setLayers(stack | null)` и `graphics.setEffects(effects | null)` без перекомпиляции шейдера и за 1 draw call (через uniform-массивы `u_layerPos[8]`..`u_layerColB[8]` и `u_effects0..1`).
+- **Ссылки:** `packages/scenes/src/{schema,serialization}.ts`, `packages/graphics/src/{types,fallback,backend,shaders}.ts`, `docs/architecture/{scenes,graphics}.test.cjs`.

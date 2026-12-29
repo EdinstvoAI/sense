@@ -38,6 +38,16 @@ export type {
 
 export type AudioQualityTier = 'high' | 'medium' | 'low';
 
+export const AUDIO_INSTRUMENT_IDS = Object.freeze([
+  'felt-piano',
+  'singing-bowl',
+  'kalimba-water',
+  'warm-strings',
+  'rain-wind',
+] as const);
+
+export type AudioInstrumentId = typeof AUDIO_INSTRUMENT_IDS[number];
+
 export type AudioContextStateLike = 'suspended' | 'running' | 'closed' | 'interrupted';
 
 /**
@@ -80,6 +90,7 @@ export interface AudioTelemetry {
   readonly sampleRate: number;
   readonly contextState: AudioContextStateLike | 'unavailable';
   readonly qualityTier: AudioQualityTier;
+  readonly instrument: AudioInstrumentId;
   readonly renderedFrames: number;
   readonly renderedBlocks: number;
   readonly peakAmplitude: number;
@@ -94,6 +105,7 @@ export interface AudioTelemetry {
 
 export interface ManagedAudioBackend extends AudioBackend {
   telemetry(): AudioTelemetry;
+  setInstrument(instrument: AudioInstrumentId): Result<void, EngineError>;
   handleInterruption(): void;
   handleResume(): Promise<Result<void, EngineError>>;
   renderQuantumForTest?(

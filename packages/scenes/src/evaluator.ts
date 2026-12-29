@@ -1,11 +1,13 @@
 import { PARAMETER_NAMES } from '../../parameters/src/index.js';
 import type { ParameterName, SemanticParameters } from '../../parameters/src/index.js';
-import type { ProfileId, SceneEasing, SceneV1 } from './schema.js';
+import { DEFAULT_SCENE_COMPOSITION } from './schema.js';
+import type { ProfileId, SceneCompositionV1, SceneEasing, SceneV1 } from './schema.js';
 
 export interface SceneStructuralSignature {
   readonly version: 1;
   readonly profile: ProfileId;
   readonly seed: number;
+  readonly composition: SceneCompositionV1;
   readonly rngSamples: readonly number[];
   readonly parameterSnapshots: readonly SemanticParameters[];
 }
@@ -97,6 +99,7 @@ export function computeSceneStructuralSignature(scene: SceneV1): SceneStructural
     version: scene.version,
     profile: scene.context.profile,
     seed: scene.seed,
+    composition: scene.composition ?? DEFAULT_SCENE_COMPOSITION,
     rngSamples: Object.freeze(rngSamples),
     parameterSnapshots: Object.freeze(parameterSnapshots),
   });
@@ -109,6 +112,15 @@ export function compareSceneSignatures(
 ): boolean {
   if (!Number.isFinite(tolerance) || tolerance < 0) return false;
   if (a.version !== b.version || a.profile !== b.profile || a.seed !== b.seed) return false;
+  if (
+    a.composition.background !== b.composition.background
+    || a.composition.motif !== b.composition.motif
+    || a.composition.optics !== b.composition.optics
+    || a.composition.instrument !== b.composition.instrument
+    || (a.composition.motifCount ?? 1) !== (b.composition.motifCount ?? 1)
+  ) {
+    return false;
+  }
   if (a.rngSamples.length !== b.rngSamples.length) return false;
   if (a.parameterSnapshots.length !== b.parameterSnapshots.length) return false;
 

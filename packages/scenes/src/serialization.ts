@@ -68,6 +68,16 @@ function canonicalizeScene(scene: SceneV1): Record<string, unknown> {
     });
   }
 
+  if (scene.composition) {
+    base.composition = {
+      background: scene.composition.background,
+      motif: scene.composition.motif,
+      optics: scene.composition.optics,
+      instrument: scene.composition.instrument,
+      ...(scene.composition.motifCount !== undefined ? { motifCount: scene.composition.motifCount } : {}),
+    };
+  }
+
   return base;
 }
 

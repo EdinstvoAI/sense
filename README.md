@@ -60,7 +60,7 @@ core → parameters → scenes → profiles → runtime → graphics → audio �
 | `packages/sdk` | Public SDK (`createPublicEngine`), cross-realm normalization, limits, coalescing, `LoadDiagnostics` | Ready | [docs/SDK.md](docs/SDK.md) |
 | `packages/graphics` | WebGL2 / GLSL backend, 3-layer pastel visual constructor (`motifCount`, `setViewport`), adaptive quality, CSS fallback | Ready (`v0.3.0`) | [docs/GRAPHICS.md](docs/GRAPHICS.md) |
 | `packages/audio` | Web Audio API / AudioWorklet DSP, 5 procedural instruments, slide-bass & modal progression, fail-safe safety limiter | Ready (`v0.3.0`) | [docs/AUDIO.md](docs/AUDIO.md) |
-| `apps/studio` | Sense Studio — standalone Lit + Vite playground | **Open (#12)** | — |
+| `apps/studio` | Sense Studio — live interactive WebGL2 + AudioWorklet playground | Ready (`v0.3.0`) | [sense.makark.ru/docs/playground](https://sense.makark.ru/docs/playground/) |
 
 All architectural decisions are recorded in [docs/DECISIONS.md](docs/DECISIONS.md) (ADR-0001 through ADR-0010). Full documentation: [sense.makark.ru](https://sense.makark.ru). Product vision: [PRODUCT.md](PRODUCT.md).
 
@@ -107,13 +107,16 @@ npm test
 1. AST import-graph and package boundary checks (`check.cjs`);
 2. Strict TypeScript compilation for neutral ES2022 (`tsconfig.neutral.json`), browser (`tsconfig.browser.json`) and npm bundle (`tsconfig.build.json`);
 3. Interactive profile prototype build (`examples/profile-prototype`);
-4. Full automated test suite (**128/128**: architecture, semantic context, profiles, parameter matrix, lifecycle, time synchronization, public SDK, scene format & `SceneCompositionV1`, WebGL2 3-layer graphics & 5-instrument AudioWorklet DSP).
+4. Full automated test suite (**135/135**: architecture, semantic context, profiles, parameter matrix, lifecycle, time synchronization, public SDK, scene format & `SceneCompositionV1`, WebGL2 3-layer graphics, 5-instrument AudioWorklet DSP, performance benchmarks & comprehensive security audit).
 
 ---
 
-## Open Issues — How You Can Help
+## Status & Verification Reports
 
-Issues **#1–#10** are complete and merged. There are currently **3 open issues** (**#11**, **#12**, **#13**) — contributors are welcome to pick up any task or sub-task after aligning on the approach in the corresponding issue comments.
+All initial milestones (Issues **#1–#13**) are complete and verified:
+- Performance budgets, stress benchmarks and Release Quality Gates: [docs/PERFORMANCE.md](docs/PERFORMANCE.md)
+- Comprehensive Security Audit, Threat Model and Residual Risk Report: [docs/SECURITY-AUDIT.md](docs/SECURITY-AUDIT.md)
+- Live interactive constructor: [sense.makark.ru/docs/playground](https://sense.makark.ru/docs/playground/)
 
 ---
 

@@ -489,3 +489,33 @@ test('стресс-аудит NaN-poisoning: одиночный NaN/Infinity в�
     assert.ok(Number.isFinite(outL[i]) && Number.isFinite(outR[i]));
   }
 });
+
+test('медитативный профиль не зацикливается каждую секунду и остаётся мягким без резких пиков', () => {
+  const proc = createSenseAudioProcessor(FOUNDATION_AUDIO_PROGRAM_ID, 48000, 42);
+  const quality = createAudioQualityController({ sampleRate: 48000 }).profile();
+  const outL = new Float32Array(128);
+  const outR = new Float32Array(128);
+
+  // Измеряем RMS на 4 последовательных 1-секундных окнах при статичных параметрах.
+  const secRms = [];
+  let maxDiff = 0;
+  for (let sec = 0; sec < 4; sec += 1) {
+    let sumSq = 0;
+    let count = 0;
+    for (let b = 0; b < 375; b += 1) { // 375 * 128 = 48000 сэмплов = 1 сек
+      proc.processBlock(outL, outR, 128, DEFAULT_PARAMS, quality, 0.8);
+      for (let i = 0; i < 128; i += 1) {
+        sumSq += outL[i] * outL[i];
+        if (i > 0) maxDiff = Math.max(maxDiff, Math.abs(outL[i] - outL[i - 1]));
+      }
+      count += 128;
+    }
+    secRms.push(Math.sqrt(sumSq / count));
+  }
+
+  // Сигнал слышимый, тёплый (малая производная — нет пилы/резкого треска) и эволюционирует между секундами.
+  assert.ok(secRms[1] > 0.01 && secRms[1] < 0.45, `ожидался мягкий RMS, получено ${secRms[1]}`);
+  assert.ok(maxDiff < 0.04, `слишком резкий перепад сэмплов (агрессивный тембр): ${maxDiff}`);
+  const spread = Math.max(...secRms.slice(1)) - Math.min(...secRms.slice(1));
+  assert.ok(spread > 0.0005, `огибающая слишком статична/зациклена: ${secRms.join(', ')}`);
+});

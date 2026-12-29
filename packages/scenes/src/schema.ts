@@ -13,7 +13,48 @@ export const SCENE_LIMITS = Object.freeze({
   maxSeed: 0xFFFFFFFF,
   minMotifCount: 1,
   maxMotifCount: 5,
+  maxThemeNameLength: 48,
 } as const);
+
+export const VISUAL_THEME_SCHEMA_VERSION = 1 as const;
+
+/** Нормализованный sRGB-цвет с компонентами в диапазоне [0, 1]. */
+export type RgbColor = readonly [number, number, number];
+
+/** Входной цвет для конструктора темы: кортеж [r, g, b] в [0, 1] или hex-строка #RGB / #RRGGBB. */
+export type ColorInput = RgbColor | string;
+
+/**
+ * Декларативная кастомная визуальная тема версии 1.
+ * Перекрашивает все фоны и мотивы WebGL2 и CSS-фоллбэка без произвольного кода GLSL/CSS.
+ */
+export interface VisualThemeV1 {
+  readonly version: 1;
+  readonly name?: string;
+  readonly surface: RgbColor;
+  readonly primary: RgbColor;
+  readonly secondary: RgbColor;
+  readonly highlight: RgbColor;
+  readonly shadow: RgbColor;
+  readonly grain: number;
+  readonly contrast: number;
+}
+
+/** Удобный вход для создания кастомной темы через createVisualTheme(). */
+export interface VisualThemeInput {
+  readonly version?: 1;
+  readonly name?: string;
+  readonly surface: ColorInput;
+  readonly primary: ColorInput;
+  readonly secondary: ColorInput;
+  readonly highlight: ColorInput;
+  readonly shadow: ColorInput;
+  readonly grain?: number;
+  readonly contrast?: number;
+}
+
+export const DEFAULT_THEME_GRAIN = 0.35;
+export const DEFAULT_THEME_CONTRAST = 0.55;
 
 export const PROFILE_IDS = Object.freeze([
   'fluid', 'geometric', 'organic', 'atmospheric', 'abstract', 'particle', 'resonance',
@@ -62,6 +103,8 @@ export interface SceneCompositionV1 {
   readonly instrument: InstrumentId;
   /** Количество экземпляров мотива на сцене (1..5, по умолчанию 1 — например, букет из нескольких цветков). */
   readonly motifCount?: number;
+  /** Опциональная кастомная цветовая тема (VisualThemeV1), применяемая поверх всех слоёв. */
+  readonly theme?: VisualThemeV1;
 }
 
 export const DEFAULT_SCENE_COMPOSITION: SceneCompositionV1 = Object.freeze({
@@ -107,7 +150,13 @@ const CONTEXT_FIELDS = ['version', 'profile', 'parameters'] as const;
 const SCENE_REQUIRED_FIELDS = ['version', 'context', 'seed'] as const;
 const SCENE_ALLOWED_FIELDS = new Set<PropertyKey>(['version', 'context', 'seed', 'timeline', 'composition']);
 const COMPOSITION_FIELDS = ['background', 'motif', 'optics', 'instrument'] as const;
-const COMPOSITION_ALLOWED_FIELDS = new Set<PropertyKey>(['background', 'motif', 'optics', 'instrument', 'motifCount']);
+const COMPOSITION_ALLOWED_FIELDS = new Set<PropertyKey>(['background', 'motif', 'optics', 'instrument', 'motifCount', 'theme']);
+const THEME_COLOR_FIELDS = ['surface', 'primary', 'secondary', 'highlight', 'shadow'] as const;
+const THEME_ALLOWED_FIELDS = new Set<PropertyKey>([
+  'version', 'name', 'surface', 'primary', 'secondary', 'highlight', 'shadow', 'grain', 'contrast',
+]);
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 const KEYFRAME_FIELDS = ['atSeconds', 'transitionSeconds', 'easing', 'parameters'] as const;
 const PARAMETER_NAME_SET = new Set<string>(PARAMETER_NAMES);
 const FORBIDDEN_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
@@ -253,6 +302,177 @@ function validateTimeline(input: unknown, path: string): Result<readonly SceneKe
   }
 }
 
+function parseColorInput(input: unknown, path: string, allowHex: boolean): Result<RgbColor, InvalidInput> {
+  if (allowHex && typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!HEX_COLOR_RE.test(trimmed)) {
+      return invalidInput(path, 'invalid-property');
+    }
+    const hex = trimmed.slice(1);
+    const full = hex.length === 3
+      ? `${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`
+      : hex;
+    const r = parseInt(full.slice(0, 2), 16) / 255;
+    const g = parseInt(full.slice(2, 4), 16) / 255;
+    const b = parseInt(full.slice(4, 6), 16) / 255;
+    return { ok: true, value: Object.freeze([r, g, b] as const) };
+  }
+
+  if (!Array.isArray(input) || input.length !== 3) {
+    return invalidInput(path, 'invalid-property');
+  }
+  const channels: number[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    const desc = Object.getOwnPropertyDescriptor(input, i);
+    if (!desc || !desc.enumerable || !Object.hasOwn(desc, 'value')) {
+      return invalidInput(`${path}[${i}]`, 'invalid-property');
+    }
+    const ch = desc.value;
+    if (typeof ch !== 'number') return invalidInput(`${path}[${i}]`, 'expected-number');
+    if (!Number.isFinite(ch)) return invalidInput(`${path}[${i}]`, 'non-finite');
+    if (ch < 0 || ch > 1) return invalidInput(`${path}[${i}]`, 'out-of-range');
+    channels.push(normalizeZero(ch));
+  }
+  return { ok: true, value: Object.freeze([channels[0]!, channels[1]!, channels[2]!] as const) };
+}
+
+function validateThemeCore(
+  input: unknown,
+  path: string,
+  options: { readonly allowHex: boolean; readonly allowDefaults: boolean },
+): Result<VisualThemeV1, InvalidInput> {
+  try {
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+      return invalidInput(path, 'expected-record');
+    }
+    const proto: unknown = Object.getPrototypeOf(input);
+    if (proto !== Object.prototype && proto !== null) {
+      return invalidInput(path, 'expected-record');
+    }
+    const record = input as Record<string, unknown>;
+    for (const key of Reflect.ownKeys(record)) {
+      if (!THEME_ALLOWED_FIELDS.has(key)) {
+        const suffix = typeof key === 'string' ? `[${JSON.stringify(key)}]` : '';
+        return invalidInput(`${path}${suffix}`, 'unexpected-field');
+      }
+    }
+
+    const versionDesc = Object.getOwnPropertyDescriptor(record, 'version');
+    if (versionDesc !== undefined) {
+      if (!versionDesc.enumerable || !Object.hasOwn(versionDesc, 'value')) {
+        return invalidInput(`${path}.version`, 'invalid-property');
+      }
+      if (versionDesc.value !== undefined && versionDesc.value !== VISUAL_THEME_SCHEMA_VERSION) {
+        return invalidInput(`${path}.version`, 'invalid-version');
+      }
+      if (!options.allowDefaults && versionDesc.value !== VISUAL_THEME_SCHEMA_VERSION) {
+        return invalidInput(`${path}.version`, 'invalid-version');
+      }
+    } else if (!options.allowDefaults) {
+      return invalidInput(`${path}.version`, 'missing-field');
+    }
+
+    let validatedName: string | undefined;
+    const nameDesc = Object.getOwnPropertyDescriptor(record, 'name');
+    if (nameDesc !== undefined) {
+      if (!nameDesc.enumerable || !Object.hasOwn(nameDesc, 'value')) {
+        return invalidInput(`${path}.name`, 'invalid-property');
+      }
+      if (nameDesc.value !== undefined) {
+        if (typeof nameDesc.value !== 'string') {
+          return invalidInput(`${path}.name`, 'invalid-property');
+        }
+        const trimmed = nameDesc.value.trim();
+        if (
+          trimmed.length === 0
+          || trimmed.length > SCENE_LIMITS.maxThemeNameLength
+          || CONTROL_CHAR_RE.test(trimmed)
+        ) {
+          return invalidInput(`${path}.name`, 'out-of-range');
+        }
+        validatedName = trimmed;
+      }
+    }
+
+    const colors = {} as Record<(typeof THEME_COLOR_FIELDS)[number], RgbColor>;
+    for (const field of THEME_COLOR_FIELDS) {
+      const desc = Object.getOwnPropertyDescriptor(record, field);
+      if (!desc) return invalidInput(`${path}.${field}`, 'missing-field');
+      if (!desc.enumerable || !Object.hasOwn(desc, 'value')) {
+        return invalidInput(`${path}.${field}`, 'invalid-property');
+      }
+      const parsed = parseColorInput(desc.value, `${path}.${field}`, options.allowHex);
+      if (!parsed.ok) return parsed;
+      colors[field] = parsed.value;
+    }
+
+    const readUnitScalar = (field: 'grain' | 'contrast', fallback: number): Result<number, InvalidInput> => {
+      const desc = Object.getOwnPropertyDescriptor(record, field);
+      if (desc === undefined) {
+        return options.allowDefaults
+          ? { ok: true, value: fallback }
+          : invalidInput(`${path}.${field}`, 'missing-field');
+      }
+      if (!desc.enumerable || !Object.hasOwn(desc, 'value')) {
+        return invalidInput(`${path}.${field}`, 'invalid-property');
+      }
+      if (desc.value === undefined) {
+        return options.allowDefaults
+          ? { ok: true, value: fallback }
+          : invalidInput(`${path}.${field}`, 'missing-field');
+      }
+      const val = desc.value;
+      if (typeof val !== 'number') return invalidInput(`${path}.${field}`, 'expected-number');
+      if (!Number.isFinite(val)) return invalidInput(`${path}.${field}`, 'non-finite');
+      if (val < 0 || val > 1) return invalidInput(`${path}.${field}`, 'out-of-range');
+      return { ok: true, value: normalizeZero(val) };
+    };
+
+    const grain = readUnitScalar('grain', DEFAULT_THEME_GRAIN);
+    if (!grain.ok) return grain;
+    const contrast = readUnitScalar('contrast', DEFAULT_THEME_CONTRAST);
+    if (!contrast.ok) return contrast;
+
+    return {
+      ok: true,
+      value: Object.freeze({
+        version: VISUAL_THEME_SCHEMA_VERSION,
+        ...(validatedName !== undefined ? { name: validatedName } : {}),
+        surface: colors.surface,
+        primary: colors.primary,
+        secondary: colors.secondary,
+        highlight: colors.highlight,
+        shadow: colors.shadow,
+        grain: grain.value,
+        contrast: contrast.value,
+      }),
+    };
+  } catch {
+    return invalidInput(path, 'unreadable-record');
+  }
+}
+
+/**
+ * Создаёт и строго валидирует кастомную тему VisualThemeV1.
+ * Принимает цвета как в формате hex (#RGB / #RRGGBB), так и в виде нормализованных [r, g, b] в [0, 1].
+ */
+export function createVisualTheme(
+  input: VisualThemeInput,
+  path = '$.theme',
+): Result<VisualThemeV1, InvalidInput> {
+  return validateThemeCore(input, path, { allowHex: true, allowDefaults: true });
+}
+
+/**
+ * Строгая валидация канонической сериализованной кастомной темы VisualThemeV1.
+ */
+export function validateVisualTheme(
+  input: unknown,
+  path = '$.theme',
+): Result<VisualThemeV1, InvalidInput> {
+  return validateThemeCore(input, path, { allowHex: false, allowDefaults: false });
+}
+
 export function validateSceneComposition(
   input: unknown,
   path = '$.composition',
@@ -298,6 +518,19 @@ export function validateSceneComposition(
       }
     }
 
+    let validatedTheme: VisualThemeV1 | undefined;
+    const themeDesc = Object.getOwnPropertyDescriptor(record, 'theme');
+    if (themeDesc !== undefined) {
+      if (!themeDesc.enumerable || !Object.hasOwn(themeDesc, 'value')) {
+        return invalidInput(`${path}.theme`, 'invalid-property');
+      }
+      if (themeDesc.value !== undefined) {
+        const parsedTheme = validateVisualTheme(themeDesc.value, `${path}.theme`);
+        if (!parsedTheme.ok) return parsedTheme;
+        validatedTheme = parsedTheme.value;
+      }
+    }
+
     return {
       ok: true,
       value: Object.freeze({
@@ -306,6 +539,7 @@ export function validateSceneComposition(
         optics,
         instrument,
         ...(validatedCount !== undefined ? { motifCount: validatedCount } : {}),
+        ...(validatedTheme !== undefined ? { theme: validatedTheme } : {}),
       }),
     };
   } catch {

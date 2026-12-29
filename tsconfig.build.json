@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022"],
+    "strict": true,
+    "declaration": true,
+    "declarationMap": false,
+    "sourceMap": false,
+    "skipLibCheck": true,
+    "noEmitOnError": true,
+    "rootDir": ".",
+    "outDir": "dist"
+  },
+  "include": [
+    "src/index.ts",
+    "packages/core/src/**/*",
+    "packages/parameters/src/**/*",
+    "packages/scenes/src/**/*",
+    "packages/profiles/src/**/*",
+    "packages/runtime/src/**/*",
+    "packages/graphics/src/**/*",
+    "packages/audio/src/**/*",
+    "packages/sdk/src/**/*"
+  ]
+}

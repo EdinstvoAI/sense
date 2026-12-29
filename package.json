@@ -1,0 +1,85 @@
+{
+  "name": "@edinstvo/sense",
+  "version": "0.1.0",
+  "description": "Edinstvo Sense — deterministic, framework-free client-side WebGL2 & Web Audio audiovisual engine.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EdinstvoAI/sense.git"
+  },
+  "homepage": "https://sense.makark.ru",
+  "bugs": {
+    "url": "https://github.com/EdinstvoAI/sense/issues"
+  },
+  "keywords": [
+    "edinstvo",
+    "sense",
+    "webgl2",
+    "web-audio",
+    "audioworklet",
+    "audiovisual",
+    "generative",
+    "shaders",
+    "dsp",
+    "typescript"
+  ],
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./sdk": {
+      "types": "./dist/packages/sdk/src/index.d.ts",
+      "default": "./dist/packages/sdk/src/index.js"
+    },
+    "./graphics": {
+      "types": "./dist/packages/graphics/src/index.d.ts",
+      "default": "./dist/packages/graphics/src/index.js"
+    },
+    "./audio": {
+      "types": "./dist/packages/audio/src/index.d.ts",
+      "default": "./dist/packages/audio/src/index.js"
+    },
+    "./scenes": {
+      "types": "./dist/packages/scenes/src/index.d.ts",
+      "default": "./dist/packages/scenes/src/index.js"
+    },
+    "./profiles": {
+      "types": "./dist/packages/profiles/src/index.d.ts",
+      "default": "./dist/packages/profiles/src/index.js"
+    },
+    "./parameters": {
+      "types": "./dist/packages/parameters/src/index.d.ts",
+      "default": "./dist/packages/parameters/src/index.js"
+    },
+    "./runtime": {
+      "types": "./dist/packages/runtime/src/index.d.ts",
+      "default": "./dist/packages/runtime/src/index.js"
+    },
+    "./core": {
+      "types": "./dist/packages/core/src/index.d.ts",
+      "default": "./dist/packages/core/src/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && ./docs/architecture/node_modules/.bin/tsc -p tsconfig.build.json",
+    "test": "npm --prefix docs/architecture test && npm run build",
+    "prepublishOnly": "npm run build"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

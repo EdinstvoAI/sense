@@ -55,6 +55,7 @@ export function createSafetyLimiter(sampleRate: number): SafetyLimiter {
       numFrames: number,
       targetMasterGain = AUDIO_LIMITS.maxMasterGain,
     ): boolean {
+      const safeFrames = Math.max(0, Math.min(numFrames, outL.length, outR.length));
       const safeTargetMaster = Number.isFinite(targetMasterGain)
         ? Math.max(0, Math.min(targetMasterGain, AUDIO_LIMITS.maxMasterGain))
         : 0;
@@ -63,7 +64,7 @@ export function createSafetyLimiter(sampleRate: number): SafetyLimiter {
       const maxSlew = AUDIO_LIMITS.maxSlewPerSample;
       let clean = true;
 
-      for (let i = 0; i < numFrames; i += 1) {
+      for (let i = 0; i < safeFrames; i += 1) {
         let l = outL[i];
         let r = outR[i];
 

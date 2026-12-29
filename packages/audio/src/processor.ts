@@ -97,20 +97,33 @@ export function createSenseAudioProcessor(
       quality: AudioQualityProfile,
       masterGain = AUDIO_LIMITS.maxMasterGain,
     ): boolean {
+      const safeFrames = Math.max(0, Math.min(numFrames, outL.length, outR.length));
+      const clamp01 = (v: number, fallback: number): number =>
+        Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fallback;
+      const pEnergy = clamp01(params.energy, 0.5);
+      const pValence = clamp01(params.valence, 0.5);
+      const pTension = clamp01(params.tension, 0.25);
+      const pWarmth = clamp01(params.warmth, 0.5);
+      const pDepth = clamp01(params.depth, 0.5);
+      const pDensity = clamp01(params.density, 0.5);
+      const pOrganic = clamp01(params.organic, 0.5);
+      const pMotion = clamp01(params.motion, 0.4);
+      const pRhythm = clamp01(params.rhythm, 0.3);
+
       const oscCount = Math.min(quality.maxOscillators, AUDIO_LIMITS.maxOscillators);
       const noiseLayers = Math.min(quality.maxNoiseLayers, AUDIO_LIMITS.maxNoiseLayers);
-      const baseFreq = spec.baseFrequencyHz * (0.75 + params.valence * 0.55);
+      const baseFreq = spec.baseFrequencyHz * (0.75 + pValence * 0.55);
       const ratios = spec.harmonicRatios;
       const nw = spec.noiseWeights;
 
-      for (let i = 0; i < numFrames; i += 1) {
-        const energy = smoothEnergy.next(params.energy);
-        const warmth = smoothWarmth.next(params.warmth);
-        const tension = smoothTension.next(params.tension);
-        const depth = smoothDepth.next(params.depth);
-        const density = smoothDensity.next(params.density);
-        const motion = smoothMotion.next(params.motion);
-        const rhythm = smoothRhythm.next(params.rhythm);
+      for (let i = 0; i < safeFrames; i += 1) {
+        const energy = smoothEnergy.next(pEnergy);
+        const warmth = smoothWarmth.next(pWarmth);
+        const tension = smoothTension.next(pTension);
+        const depth = smoothDepth.next(pDepth);
+        const density = smoothDensity.next(pDensity);
+        const motion = smoothMotion.next(pMotion);
+        const rhythm = smoothRhythm.next(pRhythm);
 
         // Дыхательная LFO-модуляция и тонкая FM-текстура.
         const lfoRate = 0.12 + rhythm * 2.4 + motion * 0.8;
@@ -137,7 +150,7 @@ export function createSenseAudioProcessor(
         // Текстурные шумы: коричневый -> розовый -> белый (по бюджету качества).
         let tex = 0;
         if (noiseLayers >= 1) tex += noise.brown() * nw[2] * (0.4 + 0.6 * depth);
-        if (noiseLayers >= 2) tex += noise.pink() * nw[1] * (0.3 + 0.7 * params.organic);
+        if (noiseLayers >= 2) tex += noise.pink() * nw[1] * (0.3 + 0.7 * pOrganic);
         if (noiseLayers >= 3) tex += noise.white() * nw[0] * (0.15 + 0.85 * tension);
         tex *= 0.35 + 0.65 * breathe;
 
@@ -163,7 +176,7 @@ export function createSenseAudioProcessor(
         }
       }
 
-      return limiter.processBlock(outL, outR, numFrames, masterGain);
+      return limiter.processBlock(outL, outR, safeFrames, masterGain);
     },
 
     triggerFailSafeMute(): void {

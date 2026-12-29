@@ -456,3 +456,36 @@ test('интеграция packages/audio и packages/graphics с публичн
   assert.equal(disposed.ok, true);
   assert.equal(ctx.state, 'closed');
 });
+
+test('стресс-аудит NaN-poisoning: одиночный NaN/Infinity во входах DSP не отравляет осциллятор, фильтр и дилей', () => {
+  const osc = createOscillator(48000, 0.25);
+  assert.ok(Number.isFinite(osc.next(Number.NaN, 'sine', Number.POSITIVE_INFINITY)));
+  for (let i = 0; i < 64; i += 1) {
+    assert.ok(Number.isFinite(osc.next(220, 'sine', 0)));
+  }
+
+  const svf = createStateVariableFilter(48000);
+  assert.equal(svf.process(Number.NaN, Number.NaN, Number.POSITIVE_INFINITY, 'lowpass'), 0);
+  for (let i = 0; i < 64; i += 1) {
+    assert.ok(Number.isFinite(svf.process(Math.sin(i * 0.1), 1200, 1.5, 'lowpass')));
+  }
+
+  const delay = createSpatialDelay(48000);
+  delay.processStereo(Number.NaN, Number.NEGATIVE_INFINITY, Number.NaN, Number.POSITIVE_INFINITY, Number.NaN);
+  assert.ok(Number.isFinite(delay.outL) && Number.isFinite(delay.outR));
+  for (let i = 0; i < 1024; i += 1) {
+    delay.processStereo(0.25, -0.25, 0.5, 0.5, 0.5);
+    assert.ok(Number.isFinite(delay.outL) && Number.isFinite(delay.outR));
+  }
+
+  const proc = createSenseAudioProcessor(FOUNDATION_AUDIO_PROGRAM_ID, 48000, 99);
+  const quality = createAudioQualityController({ sampleRate: 48000 }).profile();
+  const outL = new Float32Array(128);
+  const outR = new Float32Array(128);
+  // Даже при передаче NaN в параметрах и numFrames > длины буфера выход остаётся конечным и безопасным.
+  const ok = proc.processBlock(outL, outR, 512, { ...DEFAULT_PARAMS, energy: Number.NaN, valence: Number.POSITIVE_INFINITY }, quality);
+  assert.equal(ok, true);
+  for (let i = 0; i < 128; i += 1) {
+    assert.ok(Number.isFinite(outL[i]) && Number.isFinite(outR[i]));
+  }
+});

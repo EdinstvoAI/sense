@@ -119,9 +119,11 @@ export function createOscillator(sampleRate: number, initialPhase = 0): Oscillat
 
   return {
     next(freqHz: number, waveform: OscillatorWaveform, phaseMod = 0): number {
-      const clampedFreq = Math.max(0.01, Math.min(freqHz, sampleRate * 0.45));
+      const safeFreq = Number.isFinite(freqHz) ? freqHz : 110;
+      const safeMod = Number.isFinite(phaseMod) ? phaseMod : 0;
+      const clampedFreq = Math.max(0.01, Math.min(safeFreq, sampleRate * 0.45));
       const dt = clampedFreq * invSr;
-      const p = (((phase + phaseMod) % 1) + 1) % 1;
+      const p = (((phase + safeMod) % 1) + 1) % 1;
 
       let sample = 0;
       if (waveform === 'sine') {
@@ -163,8 +165,15 @@ export function createStateVariableFilter(sampleRate: number): StateVariableFilt
 
   return {
     process(input: number, cutoffHz: number, q: number, mode: FilterMode): number {
-      const fc = Math.max(AUDIO_LIMITS.minFilterHz, Math.min(cutoffHz, maxCutoff));
-      const safeQ = Math.max(0.5, Math.min(q, AUDIO_LIMITS.maxFilterQ));
+      if (!Number.isFinite(input)) {
+        ic1eq = 0;
+        ic2eq = 0;
+        return 0;
+      }
+      const safeCutoff = Number.isFinite(cutoffHz) ? cutoffHz : 1000;
+      const safeQIn = Number.isFinite(q) ? q : 0.707;
+      const fc = Math.max(AUDIO_LIMITS.minFilterHz, Math.min(safeCutoff, maxCutoff));
+      const safeQ = Math.max(0.5, Math.min(safeQIn, AUDIO_LIMITS.maxFilterQ));
       const g = Math.tan((Math.PI * fc) / sr);
       const k = 1 / safeQ;
       const a1 = 1 / (1 + g * (g + k));
@@ -206,6 +215,7 @@ export function createParamSmoother(sampleRate: number, tauSeconds: number, init
 
   return {
     next(target: number): number {
+      if (!Number.isFinite(target)) return current;
       current = current * coeff + target * oneMinus;
       return current;
     },
@@ -247,9 +257,11 @@ export function createSpatialDelay(sampleRate: number): SpatialDelay {
     get outR(): number { return curOutR; },
 
     processStereo(inL: number, inR: number, wet: number, feedback: number, damping: number): void {
-      const safeFb = Math.max(0, Math.min(feedback, AUDIO_LIMITS.maxFeedbackGain));
-      const safeWet = Math.max(0, Math.min(wet, 0.85));
-      const safeDamp = Math.max(0.05, Math.min(damping, 0.95));
+      const safeInL = Number.isFinite(inL) ? inL : 0;
+      const safeInR = Number.isFinite(inR) ? inR : 0;
+      const safeFb = Number.isFinite(feedback) ? Math.max(0, Math.min(feedback, AUDIO_LIMITS.maxFeedbackGain)) : 0;
+      const safeWet = Number.isFinite(wet) ? Math.max(0, Math.min(wet, 0.85)) : 0;
+      const safeDamp = Number.isFinite(damping) ? Math.max(0.05, Math.min(damping, 0.95)) : 0.5;
 
       const tapL = bufL[idxL];
       const tapR = bufR[idxR];
@@ -259,16 +271,16 @@ export function createSpatialDelay(sampleRate: number): SpatialDelay {
       dampR = dampR * safeDamp + tapR * (1 - safeDamp);
 
       // Лёгкий кросс-фидбек создаёт стерео-пространство с гарантированным затуханием (safeFb <= 0.72).
-      bufL[idxL] = inL + (dampL * 0.72 + dampR * 0.28) * safeFb;
-      bufR[idxR] = inR + (dampR * 0.72 + dampL * 0.28) * safeFb;
+      bufL[idxL] = safeInL + (dampL * 0.72 + dampR * 0.28) * safeFb;
+      bufR[idxR] = safeInR + (dampR * 0.72 + dampL * 0.28) * safeFb;
 
       idxL += 1;
       if (idxL >= lenL) idxL = 0;
       idxR += 1;
       if (idxR >= lenR) idxR = 0;
 
-      curOutL = inL * (1 - safeWet * 0.45) + dampL * safeWet;
-      curOutR = inR * (1 - safeWet * 0.45) + dampR * safeWet;
+      curOutL = safeInL * (1 - safeWet * 0.45) + dampL * safeWet;
+      curOutR = safeInR * (1 - safeWet * 0.45) + dampR * safeWet;
     },
 
     reset(): void {

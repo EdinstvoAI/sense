@@ -7,5 +7,5 @@
     "outDir": ".generated"
   },
   "files": [],
-  "include": ["../../packages/core/src/**/*", "../../packages/parameters/src/**/*", "../../packages/scenes/src/**/*", "../../packages/profiles/src/**/*", "../../packages/runtime/src/**/*", "../../packages/graphics/src/**/*", "../../packages/sdk/src/**/*"]
+  "include": ["../../packages/core/src/**/*", "../../packages/parameters/src/**/*", "../../packages/scenes/src/**/*", "../../packages/profiles/src/**/*", "../../packages/runtime/src/**/*", "../../packages/graphics/src/**/*", "../../packages/audio/src/**/*", "../../packages/sdk/src/**/*"]
 }

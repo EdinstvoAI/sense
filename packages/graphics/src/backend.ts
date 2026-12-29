@@ -1,3 +1,4 @@
+import { SHAPE_PRIMITIVE_KINDS, VISUAL_LAYER_KINDS } from '../../runtime/src/index.js';
 import { createCssFallbackBackend, interpolateParametersAt, resolveVisualComposition } from './fallback.js';
 import type { ManagedGraphicsBackend } from './fallback.js';
 import { createQualityController, probeGraphicsCapabilities } from './quality.js';
@@ -15,6 +16,7 @@ import type {
   CssFallbackSurface,
   EngineError,
   GraphicsTelemetry,
+  LayerStackV1,
   OperationContext,
   OperationScope,
   ParameterTransition,
@@ -26,6 +28,7 @@ import type {
   SessionSeconds,
   SessionStart,
   VisualComposition,
+  VisualEffectsV1,
   VisualThemeV1,
   WebGL2LikeContext,
 } from './types.js';
@@ -107,6 +110,12 @@ export function createGraphicsBackend(options: GraphicsBackendOptions): ManagedG
         return { ok: false, error: { code: 'unsupported-device' } };
       },
       setTheme(): Result<void, EngineError> {
+        return { ok: false, error: { code: 'unsupported-device' } };
+      },
+      setEffects(): Result<void, EngineError> {
+        return { ok: false, error: { code: 'unsupported-device' } };
+      },
+      setLayers(): Result<void, EngineError> {
         return { ok: false, error: { code: 'unsupported-device' } };
       },
       setStyle(): Result<void, EngineError> {
@@ -322,18 +331,54 @@ export function createGraphicsBackend(options: GraphicsBackendOptions): ManagedG
           }
           if (u.u_themeSurface !== undefined && u.u_themeSurface !== null) {
             const th = composition.theme;
+            const colorBlendVal = composition.effects ? composition.effects.colorBlend : 0.0;
             if (th) {
               gl.uniform4f(u.u_themeSurface, th.surface[0], th.surface[1], th.surface[2], 1.0);
               gl.uniform4f(u.u_themePrimary, th.primary[0], th.primary[1], th.primary[2], th.grain);
               gl.uniform4f(u.u_themeSecondary, th.secondary[0], th.secondary[1], th.secondary[2], th.contrast);
-              gl.uniform4f(u.u_themeHighlight, th.highlight[0], th.highlight[1], th.highlight[2], 0.0);
+              gl.uniform4f(u.u_themeHighlight, th.highlight[0], th.highlight[1], th.highlight[2], colorBlendVal);
               gl.uniform4f(u.u_themeShadow, th.shadow[0], th.shadow[1], th.shadow[2], 0.0);
             } else {
               gl.uniform4f(u.u_themeSurface, 0.0, 0.0, 0.0, 0.0);
               gl.uniform4f(u.u_themePrimary, 0.0, 0.0, 0.0, 0.35);
               gl.uniform4f(u.u_themeSecondary, 0.0, 0.0, 0.0, 0.55);
-              gl.uniform4f(u.u_themeHighlight, 0.0, 0.0, 0.0, 0.0);
+              gl.uniform4f(u.u_themeHighlight, 0.0, 0.0, 0.0, colorBlendVal);
               gl.uniform4f(u.u_themeShadow, 0.0, 0.0, 0.0, 0.0);
+            }
+          }
+          if (u.u_effects0 !== undefined && u.u_effects0 !== null) {
+            const ef = composition.effects;
+            const ls = composition.layers;
+            const layerCount = ls ? ls.layers.length : 0;
+            if (ef) {
+              gl.uniform4f(u.u_effects0, ef.grain, ef.bloom, ef.soften, ef.glass);
+              gl.uniform4f(u.u_effects1, ef.starlight, ef.vignette, 1.0, layerCount);
+            } else {
+              gl.uniform4f(u.u_effects0, 0.38, 0.32, 0.35, 0.0);
+              gl.uniform4f(u.u_effects1, 0.0, 0.12, 0.0, layerCount);
+            }
+            if (ls && layerCount > 0) {
+              for (let i = 0; i < layerCount; i += 1) {
+                const layer = ls.layers[i]!;
+                const kindIdx = Math.max(0, VISUAL_LAYER_KINDS.indexOf(layer.kind));
+                const shapeIdx = layer.shape ? Math.max(0, SHAPE_PRIMITIVE_KINDS.indexOf(layer.shape)) : 0;
+                const posLoc = u[`u_layerPos[${i}]`];
+                const optLoc = u[`u_layerOpt[${i}]`];
+                const colALoc = u[`u_layerColA[${i}]`];
+                const colBLoc = u[`u_layerColB[${i}]`];
+                if (posLoc !== undefined && posLoc !== null) {
+                  gl.uniform4f(posLoc, layer.x, layer.y, layer.scaleX, layer.scaleY);
+                }
+                if (optLoc !== undefined && optLoc !== null) {
+                  gl.uniform4f(optLoc, kindIdx * 16 + shapeIdx, layer.angle, layer.blur, layer.glow);
+                }
+                if (colALoc !== undefined && colALoc !== null) {
+                  gl.uniform4f(colALoc, layer.colorA[0], layer.colorA[1], layer.colorA[2], layer.opacity);
+                }
+                if (colBLoc !== undefined && colBLoc !== null) {
+                  gl.uniform4f(colBLoc, layer.colorB[0], layer.colorB[1], layer.colorB[2], layer.symmetry);
+                }
+              }
             }
           }
 
@@ -375,6 +420,20 @@ export function createGraphicsBackend(options: GraphicsBackendOptions): ManagedG
 
     setTheme(theme: VisualThemeV1 | null): Result<void, EngineError> {
       const next = resolveVisualComposition(composition, { theme });
+      if (!next.ok) return next;
+      composition = next.value;
+      return { ok: true, value: undefined };
+    },
+
+    setEffects(effects: VisualEffectsV1 | null): Result<void, EngineError> {
+      const next = resolveVisualComposition(composition, { effects });
+      if (!next.ok) return next;
+      composition = next.value;
+      return { ok: true, value: undefined };
+    },
+
+    setLayers(layers: LayerStackV1 | null): Result<void, EngineError> {
+      const next = resolveVisualComposition(composition, { layers });
       if (!next.ok) return next;
       composition = next.value;
       return { ok: true, value: undefined };

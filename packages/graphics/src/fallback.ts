@@ -1,4 +1,4 @@
-import { validateVisualTheme } from '../../runtime/src/index.js';
+import { validateLayerStack, validateVisualEffects, validateVisualTheme } from '../../runtime/src/index.js';
 import { createQualityController } from './quality.js';
 import {
   DEFAULT_VISUAL_COMPOSITION,
@@ -12,6 +12,7 @@ import type {
   EngineError,
   GraphicsBackend,
   GraphicsTelemetry,
+  LayerStackV1,
   OperationContext,
   ParameterTransition,
   ParameterUpdate,
@@ -24,6 +25,7 @@ import type {
   SessionStart,
   VisualBackgroundId,
   VisualComposition,
+  VisualEffectsV1,
   VisualMotifId,
   VisualOpticsId,
   VisualThemeV1,
@@ -39,6 +41,8 @@ export interface ManagedGraphicsBackend extends GraphicsBackend {
   telemetry(): GraphicsTelemetry;
   setComposition(composition: Partial<VisualComposition>): Result<void, EngineError>;
   setTheme(theme: VisualThemeV1 | null): Result<void, EngineError>;
+  setEffects(effects: VisualEffectsV1 | null): Result<void, EngineError>;
+  setLayers(layers: LayerStackV1 | null): Result<void, EngineError>;
   setStyle(styleId: string): Result<void, EngineError>;
   setViewport(width: number, height: number, devicePixelRatio?: number): Result<void, EngineError>;
   handleContextLost(): void;
@@ -62,6 +66,8 @@ export function resolveVisualComposition(
   let optics: VisualOpticsId = current.optics;
   let motifCount: number = current.motifCount;
   let theme: VisualThemeV1 | undefined = current.theme ?? undefined;
+  let effects: VisualEffectsV1 | undefined = current.effects ?? undefined;
+  let layers: LayerStackV1 | undefined = current.layers ?? undefined;
 
   if (patch.background !== undefined) {
     const found = VISUAL_BACKGROUND_IDS.find((id) => id === patch.background);
@@ -106,6 +112,28 @@ export function resolveVisualComposition(
       theme = validated.value;
     }
   }
+  if (patch.effects !== undefined) {
+    if (patch.effects === null) {
+      effects = undefined;
+    } else {
+      const validated = validateVisualEffects(patch.effects, '$.composition.effects');
+      if (!validated.ok) {
+        return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: `effects:${validated.error.reason}` } };
+      }
+      effects = validated.value;
+    }
+  }
+  if (patch.layers !== undefined) {
+    if (patch.layers === null) {
+      layers = undefined;
+    } else {
+      const validated = validateLayerStack(patch.layers, '$.composition.layers');
+      if (!validated.ok) {
+        return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: `layers:${validated.error.reason}` } };
+      }
+      layers = validated.value;
+    }
+  }
   return {
     ok: true,
     value: Object.freeze({
@@ -114,6 +142,8 @@ export function resolveVisualComposition(
       optics,
       motifCount,
       ...(theme !== undefined ? { theme } : {}),
+      ...(effects !== undefined ? { effects } : {}),
+      ...(layers !== undefined ? { layers } : {}),
     }),
   };
 }
@@ -283,6 +313,20 @@ export function createCssFallbackBackend(options: CssFallbackBackendOptions): Ma
 
     setTheme(theme: VisualThemeV1 | null): Result<void, EngineError> {
       const next = resolveVisualComposition(composition, { theme });
+      if (!next.ok) return next;
+      composition = next.value;
+      return { ok: true, value: undefined };
+    },
+
+    setEffects(effects: VisualEffectsV1 | null): Result<void, EngineError> {
+      const next = resolveVisualComposition(composition, { effects });
+      if (!next.ok) return next;
+      composition = next.value;
+      return { ok: true, value: undefined };
+    },
+
+    setLayers(layers: LayerStackV1 | null): Result<void, EngineError> {
+      const next = resolveVisualComposition(composition, { layers });
       if (!next.ok) return next;
       composition = next.value;
       return { ok: true, value: undefined };

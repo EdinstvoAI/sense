@@ -670,3 +670,70 @@ void main() {
   assert.equal(defineVisualStyle({ id: 'studio.badu.v1', fragment: customFragment, extraUniforms: ['1invalid'] }).ok, false);
   assert.equal(createStyleCatalog([defined.value, defined.value]).ok, false);
 });
+
+test('Система слоёв и эффектов в GraphicsBackend: setLayers, setEffects и передача u_effects/u_layer* uniforms', async () => {
+  const { createLayerStack, createVisualEffects } = require('./.generated/sdk/src/index.js');
+  const { TRUSTED_SHADER_CATALOG } = require('./.generated/graphics/src/index.js');
+  const shader = TRUSTED_SHADER_CATALOG[FOUNDATION_SHADER_ID];
+  assert.ok(shader.fragment.length <= GRAPHICS_LIMITS.maxShaderSourceBytes, `размер шейдера ${shader.fragment.length} не должен превышать лимит`);
+  for (const name of ['u_effects0', 'u_effects1', 'u_layerPos[0]', 'u_layerColA[0]', 'u_layerColB[7]']) {
+    assert.ok(shader.uniforms.includes(name), `ожидался uniform ${name}`);
+  }
+
+  const effects = createVisualEffects({ grain: 0.6, bloom: 0.5, soften: 0.65, glass: 0.35, starlight: 0.45, vignette: 0.2 }).value;
+  const layers = createLayerStack([
+    { kind: 'gradient', colorA: '#1E4DB7', colorB: '#89BDF6' },
+    { kind: 'shape', shape: 'petal', symmetry: 5, blur: 0.7, glow: 0.65, colorA: '#FF6B2B', colorB: '#FFF0E6' },
+  ]).value;
+
+  const mock = createMockWebGL2();
+  const recorded = [];
+  const origU4f = mock.gl.uniform4f;
+  mock.gl.uniform4f = (loc, a, b, c, d) => {
+    recorded.push({ loc, values: [a, b, c, d] });
+    origU4f(loc, a, b, c, d);
+  };
+
+  const backend = createGraphicsBackend({ gl: mock.gl, width: 640, height: 360 });
+  const prep = await backend.prepare(
+    { programId: FOUNDATION_SHADER_ID, seed: 42 },
+    { scope: { generation: 1, attempt: 1 }, cancellation: { aborted: false } },
+    () => {},
+  );
+  assert.equal(prep.ok, true);
+  await prep.value.arm(
+    {
+      scope: { generation: 1, attempt: 1 },
+      firstAudioFrame: 0,
+      profile: {
+        id: 'fluid',
+        revision: 1,
+        graphics: { programId: FOUNDATION_SHADER_ID, seed: 42 },
+        audio: { programId: 'test.audio.v1', seed: 42 },
+      },
+      initialParameters: createParams(0.5),
+    },
+    { scope: { generation: 1, attempt: 1 }, cancellation: { aborted: false } },
+  );
+
+  assert.deepEqual(backend.setEffects(effects), { ok: true, value: undefined });
+  assert.deepEqual(backend.setLayers(layers), { ok: true, value: undefined });
+  assert.deepEqual(backend.telemetry().composition.effects, effects);
+  assert.deepEqual(backend.telemetry().composition.layers, layers);
+
+  recorded.length = 0;
+  assert.deepEqual(prep.value.draw(0.5), { ok: true, value: undefined });
+  assert.ok(recorded.some((r) => Math.abs(r.values[0] - 0.6) < 1e-6 && Math.abs(r.values[3] - 0.35) < 1e-6), 'ожидался u_effects0');
+  assert.ok(recorded.some((r) => Math.abs(r.values[0] - 0.45) < 1e-6 && r.values[2] === 1 && r.values[3] === 2), 'ожидался u_effects1 с layerCount=2');
+
+  // Сброс эффектов и слоёв
+  assert.deepEqual(backend.setEffects(null), { ok: true, value: undefined });
+  assert.deepEqual(backend.setLayers(null), { ok: true, value: undefined });
+  assert.equal(backend.telemetry().composition.effects, undefined);
+  assert.equal(backend.telemetry().composition.layers, undefined);
+
+  // Негативные сценарии
+  assert.equal(backend.setEffects({ version: 1, grain: 2 }).ok, false);
+  assert.equal(backend.setLayers({ version: 1, layers: [] }).ok, false);
+  await prep.value.dispose();
+});

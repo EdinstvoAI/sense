@@ -6,14 +6,18 @@ const {
   SCENE_LIMITS,
   compareSceneSignatures,
   computeSceneStructuralSignature,
+  createLayerStack,
   createSeededRng,
+  createVisualEffects,
   createVisualTheme,
   evaluateSceneAt,
   exportScene,
   importScene,
   migrateScene,
   utf8ByteLength,
+  validateLayerStack,
   validateScene,
+  validateVisualEffects,
   validateVisualTheme,
 } = require('./.generated/scenes/src/index.js');
 const { createPublicEngine } = require('./.generated/sdk/src/index.js');
@@ -471,4 +475,56 @@ test('Кастомные темы VisualThemeV1: createVisualTheme (hex + RGB), 
   });
   assert.equal(validateVisualTheme(evilTheme).ok, false);
   assert.equal(getterTriggered, false);
+});
+
+test('Система слоёв LayerStackV1 и эффекты VisualEffectsV1: фабрики, сериализация в SceneV1 и негативные кейсы', () => {
+  const effects = createVisualEffects({
+    grain: 0.62,
+    bloom: 0.48,
+    soften: 0.55,
+    glass: 0.25,
+    starlight: 0.40,
+    vignette: 0.18,
+    colorBlend: 0.78,
+  });
+  assert.equal(effects.ok, true);
+  assert.equal(Object.isFrozen(effects.value), true);
+
+  const stack = createLayerStack([
+    { kind: 'gradient', colorA: '#245EC4', colorB: '#8EBDF2', scaleY: 1.2 },
+    { kind: 'shape', shape: 'stem', x: -0.05, y: -0.08, scaleX: 0.08, scaleY: 0.55, blur: 0.6, colorA: '#3A7D34', colorB: '#85B874' },
+    { kind: 'shape', shape: 'petal', x: 0.02, y: 0.08, scaleX: 0.28, scaleY: 0.36, blur: 0.65, glow: 0.7, symmetry: 5, colorA: '#FF6B2B', colorB: '#FFE8DE' },
+    { kind: 'ribbon', x: 0, y: -0.1, scaleX: 0.9, scaleY: 0.18, blur: 0.5, glow: 0.6, colorA: '#C7F2E8', colorB: '#FF8A65', opacity: 0.8 },
+  ]);
+  assert.equal(stack.ok, true);
+  assert.equal(stack.value.layers.length, 4);
+  assert.equal(Object.isFrozen(stack.value.layers), true);
+
+  // Круговой экспорт -> импорт сохраняет и layers, и effects.
+  const scene = validScene({
+    composition: {
+      background: 'silk-veil',
+      motif: 'none',
+      optics: 'paper-grain',
+      instrument: 'felt-piano',
+      effects: effects.value,
+      layers: stack.value,
+    },
+  });
+  const exported = exportScene(scene);
+  assert.equal(exported.ok, true);
+  const restored = importScene(exported.value);
+  assert.equal(restored.ok, true);
+  assert.deepEqual(restored.value.composition.effects, effects.value);
+  assert.deepEqual(restored.value.composition.layers, stack.value);
+
+  // Негативные кейсы: 0 слоёв, >8 слоёв, невалидный shape, symmetry > 12, NaN в эффектах, лишние поля.
+  assert.equal(createLayerStack([]).ok, false);
+  assert.equal(createLayerStack(Array.from({ length: 9 }, () => ({ kind: 'glow', colorA: '#fff' }))).ok, false);
+  assert.equal(createLayerStack([{ kind: 'shape', shape: 'triangle-hack', colorA: '#fff' }]).ok, false);
+  assert.equal(createLayerStack([{ kind: 'shape', shape: 'petal', symmetry: 99, colorA: '#fff' }]).ok, false);
+  assert.equal(createVisualEffects({ glass: 1.5 }).ok, false);
+  assert.equal(createVisualEffects({ bloom: Number.NaN }).ok, false);
+  assert.equal(validateVisualEffects({ ...effects.value, extra: 1 }).ok, false);
+  assert.equal(validateLayerStack({ version: 1, layers: [] }).ok, false);
 });

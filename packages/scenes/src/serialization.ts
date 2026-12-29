@@ -69,12 +69,26 @@ function canonicalizeScene(scene: SceneV1): Record<string, unknown> {
   }
 
   if (scene.composition) {
+    const th = scene.composition.theme;
     base.composition = {
       background: scene.composition.background,
       motif: scene.composition.motif,
       optics: scene.composition.optics,
       instrument: scene.composition.instrument,
       ...(scene.composition.motifCount !== undefined ? { motifCount: scene.composition.motifCount } : {}),
+      ...(th !== undefined ? {
+        theme: {
+          version: th.version,
+          ...(th.name !== undefined ? { name: th.name } : {}),
+          surface: [th.surface[0], th.surface[1], th.surface[2]],
+          primary: [th.primary[0], th.primary[1], th.primary[2]],
+          secondary: [th.secondary[0], th.secondary[1], th.secondary[2]],
+          highlight: [th.highlight[0], th.highlight[1], th.highlight[2]],
+          shadow: [th.shadow[0], th.shadow[1], th.shadow[2]],
+          grain: th.grain,
+          contrast: th.contrast,
+        },
+      } : {}),
     };
   }
 

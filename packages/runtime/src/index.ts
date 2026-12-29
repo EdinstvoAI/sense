@@ -1,6 +1,8 @@
 export type { EngineError, Result, SessionSeconds } from '../../core/src/index.js';
 export type { SemanticParameters } from '../../parameters/src/index.js';
 export type { ProfilePlan } from '../../profiles/src/index.js';
+export type { RgbColor, VisualThemeV1 } from '../../scenes/src/index.js';
+export { validateVisualTheme } from '../../scenes/src/index.js';
 
 export type {
   DecodedGateWord,

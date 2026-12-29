@@ -1,6 +1,17 @@
 import { GRAPHICS_LIMITS } from './types.js';
 import type { EngineError, Result, WebGL2LikeContext } from './types.js';
 
+export interface VisualStyleInput {
+  /** Уникальный идентификатор стилистики (3..64 символа: строчные латинские буквы, цифры, точка, дефис, подчёркивание). */
+  readonly id: string;
+  /** Фрагментный GLSL ES 3.00 шейдер (#version 300 es, до 32 КБ). */
+  readonly fragment: string;
+  /** Опциональный вершинный GLSL ES 3.00 шейдер (по умолчанию полноэкранный квад FOUNDATION_VERTEX_GLSL). */
+  readonly vertex?: string;
+  /** Опциональные дополнительные uniform-имена поверх стандартного контракта Sense (до 16). */
+  readonly extraUniforms?: readonly string[];
+}
+
 export interface TrustedShaderSource {
   readonly id: string;
   readonly vertex: string;
@@ -23,7 +34,7 @@ export interface ShaderManager {
   disposeAll(): void;
 }
 
-const FOUNDATION_VERTEX_GLSL = `#version 300 es
+export const FOUNDATION_VERTEX_GLSL = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 a_pos;
 out vec2 v_uv;
@@ -53,6 +64,11 @@ uniform vec4 u_sem0; // energy, valence, tension, warmth
 uniform vec4 u_sem1; // depth, density, organic, motion
 uniform vec4 u_sem2; // complexity, rhythm, variation, reserved
 uniform vec4 u_layers; // backgroundId, motifId, opticsId, motifCount (1..5)
+uniform vec4 u_themeSurface;   // rgb = surface,   w = themeActive (0 or 1)
+uniform vec4 u_themePrimary;   // rgb = primary,   w = themeGrain (0..1)
+uniform vec4 u_themeSecondary; // rgb = secondary, w = themeContrast (0..1)
+uniform vec4 u_themeHighlight; // rgb = highlight, w = reserved
+uniform vec4 u_themeShadow;    // rgb = shadow,    w = reserved
 
 float hash21(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
@@ -133,69 +149,97 @@ void main() {
   float t = u_time * (0.18 + motion * 0.45);
   float breathe = 0.5 + 0.5 * sin(u_time * (0.50 + rhythm * 1.2));
 
-  // Чистые художественные палитры.
-  vec3 cobaltDeep = vec3(0.06, 0.17, 0.46);
-  vec3 cobaltSoft = vec3(0.30, 0.56, 0.88);
-  vec3 tealDeep = vec3(0.05, 0.36, 0.46);
-  vec3 tealSoft = vec3(0.42, 0.80, 0.74);
-  vec3 roseDeep = vec3(0.95, 0.44, 0.68);
-  vec3 roseSoft = vec3(0.99, 0.78, 0.88);
+  float hasTheme = step(0.5, u_themeSurface.w);
+  vec3 thSurface   = u_themeSurface.rgb;
+  vec3 thPrimary   = u_themePrimary.rgb;
+  vec3 thSecondary = u_themeSecondary.rgb;
+  vec3 thHighlight = u_themeHighlight.rgb;
+  vec3 thShadow    = u_themeShadow.rgb;
+  float thGrain    = mix(0.35, u_themePrimary.w, hasTheme);
+  float thContrast = mix(0.55, u_themeSecondary.w, hasTheme);
+  float edgeBoost  = mix(0.65, 1.35, thContrast);
+
+  // Чистые художественные палитры (с бесшовной подменой кастомной темой VisualThemeV1).
+  vec3 cobaltDeep = vec3(0.06, 0.22, 0.62);
+  vec3 cobaltSoft = vec3(0.34, 0.58, 0.94);
+  vec3 tealDeep   = vec3(0.06, 0.42, 0.48);
+  vec3 tealSoft   = vec3(0.46, 0.84, 0.76);
+  vec3 roseDeep   = vec3(0.94, 0.26, 0.58);
+  vec3 roseSoft   = vec3(0.99, 0.74, 0.88);
 
   float w1 = smoothstep(0.0, 0.55, warmth);
   float w2 = smoothstep(0.45, 1.0, warmth);
-  vec3 deepCol = mix(mix(cobaltDeep, tealDeep, w1), roseDeep, w2);
-  vec3 softCol = mix(mix(cobaltSoft, tealSoft, w1), roseSoft, w2);
-  vec3 paperBg = mix(vec3(0.95, 0.96, 0.98), vec3(0.99, 0.96, 0.97), valence);
+  vec3 deepCol  = mix(mix(mix(cobaltDeep, tealDeep, w1), roseDeep, w2), thPrimary, hasTheme);
+  vec3 softCol  = mix(mix(mix(cobaltSoft, tealSoft, w1), roseSoft, w2), thSecondary, hasTheme);
+  vec3 paperBg  = mix(mix(vec3(0.96, 0.97, 0.99), vec3(0.99, 0.96, 0.97), valence), thSurface, hasTheme);
+  vec3 lightRim = mix(vec3(0.99, 0.99, 0.96), thHighlight, hasTheme);
+  vec3 shadeCol = mix(vec3(0.05, 0.08, 0.20), thShadow, hasTheme);
 
-  // --- СЛОЙ 1: ФОН / ПОЛЕ ---
+  // --- СЛОЙ 1: ФОН / ПОЛЕ (v0.3.3: скульптурные градиенты + светящиеся кромки) ---
   float zoom = 1.15 + depth * 0.40 - breathe * 0.05;
   vec2 p0 = uv * zoom;
   float disp = (0.006 + tension * 0.012) * (0.5 + 0.5 * length(uv));
   float sG = silkLayer(p0, t, organic, density, octaves, 0.0);
-  float midLayer = silkLayer(p0 * 1.38 + vec2(0.4, -0.3), t * 1.1, organic, density, max(2, octaves - 1), 2.4);
-  float deepLayer = silkLayer(p0 * 0.72 + vec2(-0.25, 0.35), t * 0.7, organic, density, max(2, octaves - 1), 5.1);
 
   vec3 col = paperBg;
   if (bgId == 0) {
-    // silk-veil: чистые воздушные пастельные вуали на молочном фоне
-    float radial = length(uv * vec2(0.85, 1.05));
-    float focusMask = smoothstep(1.30, 0.08, radial * (0.95 - depth * 0.2));
-    float opticalVeil = clamp((sG * 0.50 + midLayer * 0.30 + deepLayer * 0.25) * (0.65 + 0.35 * focusMask), 0.0, 1.0);
-    vec3 pigment = mix(softCol, deepCol, smoothstep(0.35, 0.92, opticalVeil));
-    float alpha = clamp(opticalVeil * (0.45 + 0.28 * energy) + deepLayer * 0.10, 0.0, 0.82);
-    col = mix(paperBg, pigment, alpha);
+    // silk-veil: 4 плавных скульптурных световых свода с тонкими сияющими кромками
+    col = mix(paperBg, mix(paperBg, lightRim, 0.35), smoothstep(-0.5, 0.55, uv.y));
+    for (int i = 0; i < 4; i++) {
+      float fi = float(i);
+      float sway = sin(t * 0.65 + fi * 1.55) * (0.08 + organic * 0.06);
+      float archY = 0.28 - fi * 0.21 + 0.14 * sin(uv.x * (1.7 + fi * 0.25) + sway + fi * 1.2);
+      float d = archY - uv.y;
+      if (d > -0.05) {
+        float mask = smoothstep(-0.020, 0.014, d);
+        float falloff = exp(-max(0.0, d) * (3.1 - density * 0.7));
+        float rim = exp(-pow(max(0.0, d) / 0.024, 2.0)) * (0.45 + 0.25 * energy) * edgeBoost;
+        vec3 bandCol = mix(softCol, deepCol, smoothstep(0.02, 0.34, d + fi * 0.08));
+        bandCol = mix(bandCol, lightRim, clamp(rim, 0.0, 0.85));
+        col = mix(col, bandCol, mask * clamp(falloff * (0.55 + 0.25 * energy) + 0.08, 0.0, 0.88));
+      }
+    }
   } else if (bgId == 1) {
-    // mist-field: благородный изумрудно-кобальтовый туман (референс №1)
-    float mist = fbm(uv * vec2(1.0, 1.3) + vec2(t * 0.10, -t * 0.06), octaves);
-    vec3 leftJade = vec3(0.56, 0.86, 0.78);
-    vec3 topMist = vec3(0.92, 0.97, 0.96);
-    vec3 rightIndigo = vec3(0.05, 0.14, 0.32);
-    vec3 botGlow = vec3(0.80, 0.91, 0.89);
-    float horiz = smoothstep(-0.85, 0.75, uv.x + (mist - 0.5) * 0.35);
-    float vert = smoothstep(-0.55, 0.50, uv.y + (mist - 0.5) * 0.22);
-    vec3 bgTop = mix(leftJade, rightIndigo, horiz * 0.85);
-    bgTop = mix(bgTop, topMist, smoothstep(0.25, 0.95, vert) * (1.0 - horiz * 0.55));
-    col = mix(botGlow, bgTop, smoothstep(-0.52, 0.08, uv.y + (mist - 0.5) * 0.14));
+    // mist-field: благородный горизонтальный оптический градиент с тонкими световыми слоями
+    float driftX = t * 0.22;
+    float sBand = fbm(vec2(uv.x * 0.22 + driftX, uv.y * 3.8), max(2, octaves - 1));
+    vec3 leftJade    = mix(vec3(0.46, 0.84, 0.76), thSecondary, hasTheme);
+    vec3 topMist     = mix(vec3(0.95, 0.98, 0.99), thHighlight, hasTheme);
+    vec3 rightIndigo = mix(vec3(0.05, 0.16, 0.42), thPrimary, hasTheme);
+    vec3 botGlow     = mix(vec3(0.86, 0.94, 0.93), thSurface, hasTheme);
+    float horiz = smoothstep(-0.85, 0.75, uv.x + (sBand - 0.5) * 0.24);
+    vec3 midTone = mix(leftJade, rightIndigo, horiz * 0.82);
+    float horizonGlow = exp(-pow((uv.y - 0.04 + (sBand - 0.5) * 0.08) / 0.14, 2.0));
+    col = mix(botGlow, midTone, smoothstep(-0.55, 0.18, uv.y + (sBand - 0.5) * 0.12));
+    col = mix(col, topMist, smoothstep(0.18, 0.58, uv.y) * 0.82 + horizonGlow * 0.36 * edgeBoost);
   } else if (bgId == 2) {
-    // frosted-glass: чистый галерейный светло-серый матовый фон (референс №2)
-    vec3 galleryTop = vec3(0.91, 0.92, 0.92);
-    vec3 galleryBot = vec3(0.95, 0.95, 0.95);
-    col = mix(galleryBot, galleryTop, smoothstep(-0.45, 0.55, uv.y));
+    // frosted-glass: галерейный матовый градиент с мягкой оптической диагональной линзой
+    vec3 galleryBot = mix(vec3(0.95, 0.96, 0.97), thSurface, hasTheme);
+    vec3 galleryTop = mix(vec3(0.88, 0.91, 0.94), mix(thSurface, thSecondary, 0.42), hasTheme);
+    float diag = uv.x * 0.55 + uv.y * 0.85 + sin(t * 0.35) * 0.08;
+    float lens = exp(-pow((diag - 0.05) / 0.28, 2.0));
+    float caustic = exp(-pow((diag - 0.02) / 0.032, 2.0)) * 0.32 * edgeBoost;
+    col = mix(galleryBot, galleryTop, smoothstep(-0.5, 0.55, uv.y));
+    col = mix(col, mix(softCol, lightRim, 0.65), lens * (0.28 + 0.16 * energy));
+    col = mix(col, lightRim, clamp(caustic, 0.0, 0.55));
   } else {
-    // deep-bloom: нежная корейская акварельная бумага (розовый верх -> жемчужно-серый низ)
-    float wash = fbm(uv * 1.4 + vec2(t * 0.07, -t * 0.05), max(2, octaves - 1));
-    vec3 blushTop = vec3(0.99, 0.90, 0.93);
-    vec3 pearlBot = vec3(0.90, 0.92, 0.95);
-    col = mix(pearlBot, blushTop, smoothstep(-0.50, 0.45, uv.y + (wash - 0.5) * 0.25));
-    col = mix(col, vec3(0.99, 0.97, 0.98), 0.25);
+    // deep-bloom: глубокий бархатный градиент с сияющим скульптурным ядром
+    vec3 baseDark = mix(vec3(0.06, 0.09, 0.22), thShadow, hasTheme);
+    vec3 baseMid  = mix(deepCol, thPrimary, hasTheme);
+    vec3 baseTop  = mix(softCol, thSecondary, hasTheme);
+    vec2 center = vec2(sin(t * 0.30) * 0.08, -0.14 + cos(t * 0.24) * 0.05);
+    float rad = length((uv - center) * vec2(0.82, 1.0));
+    col = mix(baseDark, baseMid, smoothstep(1.05, 0.22, rad));
+    col = mix(col, baseTop, smoothstep(0.68, 0.10, rad) * (0.65 + 0.20 * energy));
+    col = mix(col, lightRim, smoothstep(0.32, 0.0, rad) * (0.45 + 0.25 * energy) * edgeBoost);
   }
 
   // --- СЛОЙ 2: ПРОЦЕДУРНЫЙ ОБРАЗ (v0.3.2: скульптурные градиенты, чёткие световые кромки, плёночное зерно) ---
   if (motifId == 1) {
     // botanical-bloom: скульптурные 3D-градиентные лепестки-веера (референсы №3 Lovable + №4 Cobalt)
     // warmth плавно переводит палитру от глубокого ультрамарина с кремовым светом (№4) к янтарно-маджентово-кобальтовому свечению (№3).
-    vec3 bgDark = mix(vec3(0.02, 0.04, 0.12), vec3(0.14, 0.12, 0.24), smoothstep(0.25, 0.85, warmth));
-    vec3 bgTop  = mix(vec3(0.06, 0.16, 0.52), vec3(0.32, 0.44, 0.96), smoothstep(0.25, 0.85, warmth));
+    vec3 bgDark = mix(mix(vec3(0.02, 0.04, 0.12), vec3(0.14, 0.12, 0.24), smoothstep(0.25, 0.85, warmth)), thShadow, hasTheme);
+    vec3 bgTop  = mix(mix(vec3(0.06, 0.16, 0.52), vec3(0.32, 0.44, 0.96), smoothstep(0.25, 0.85, warmth)), thSurface, hasTheme);
     col = mix(bgDark, bgTop, smoothstep(-0.6, 0.7, uv.y) * (0.55 + 0.35 * valence));
 
     float rotBase = u_time * (0.04 + motion * 0.08);
@@ -266,10 +310,10 @@ void main() {
       vec3 cTipCool  = vec3(0.05, 0.22, 0.86); // глубокий ультрамарин (№4)
       vec3 cRimCool  = vec3(0.01, 0.03, 0.14); // бархатная тень (№4)
 
-      vec3 cCore = mix(cCoreCool, cCoreWarm, localWarmth);
-      vec3 cMid  = mix(cMidCool, cMidWarm, localWarmth);
-      vec3 cTip  = mix(cTipCool, cTipWarm, localWarmth);
-      vec3 cRim  = mix(cRimCool, cRimWarm, localWarmth);
+      vec3 cCore = mix(mix(cCoreCool, cCoreWarm, localWarmth), thHighlight, hasTheme);
+      vec3 cMid  = mix(mix(cMidCool, cMidWarm, localWarmth), mix(thPrimary, thSecondary, fIdx * 0.18), hasTheme);
+      vec3 cTip  = mix(mix(cTipCool, cTipWarm, localWarmth), mix(thSecondary, thPrimary, fIdx * 0.15), hasTheme);
+      vec3 cRim  = mix(mix(cRimCool, cRimWarm, localWarmth), thShadow, hasTheme);
 
       // Многоступенчатый шелковистый радиальный градиент от сердца к краю лепестка
       float g = clamp(r / max(0.15, arch), 0.0, 1.0);
@@ -279,9 +323,10 @@ void main() {
 
       // Скульптурный 3D-объём лепестка + чёткий шов + тонкое свечение кромки
       gradCol *= (0.76 + 0.30 * dome) * (0.72 + 0.28 * crease);
-      gradCol += mix(vec3(0.45, 0.65, 1.0), vec3(1.0, 0.72, 0.92), localWarmth) * rimGlow * 0.45;
+      vec3 rimTint = mix(mix(vec3(0.45, 0.65, 1.0), vec3(1.0, 0.72, 0.92), localWarmth), thHighlight, hasTheme);
+      gradCol += rimTint * rimGlow * 0.45 * edgeBoost;
       // Яркое тёплое ядро света в основании веера
-      gradCol = mix(gradCol, vec3(1.0, 0.97, 0.90), smoothstep(0.24, 0.0, r) * (0.65 + 0.25 * energy));
+      gradCol = mix(gradCol, mix(vec3(1.0, 0.97, 0.90), thHighlight, hasTheme), smoothstep(0.24, 0.0, r) * (0.65 + 0.25 * energy));
 
       col = mix(col, gradCol, petalMask * (0.94 - fIdx * 0.04));
     }
@@ -294,11 +339,11 @@ void main() {
     float s2 = fbm(vec2(uv.x * 0.08 - driftX * 0.6, yBand * 9.5 + 3.1), max(2, octaves - 1));
     float fineLines = 0.5 + 0.5 * sin(uv.y * (48.0 + density * 24.0) + s1 * 5.0 - u_time * (0.6 + rhythm));
 
-    vec3 skyCyan    = vec3(0.62, 0.90, 0.99);
-    vec3 pureLight  = vec3(0.97, 0.99, 1.00);
-    vec3 oceanBlue  = vec3(0.08, 0.48, 0.86);
-    vec3 deepCobalt = vec3(0.04, 0.26, 0.66);
-    vec3 emeraldBar = vec3(0.10, 0.78, 0.44);
+    vec3 skyCyan    = mix(vec3(0.62, 0.90, 0.99), thSecondary, hasTheme);
+    vec3 pureLight  = mix(vec3(0.97, 0.99, 1.00), thHighlight, hasTheme);
+    vec3 oceanBlue  = mix(vec3(0.08, 0.48, 0.86), thPrimary, hasTheme);
+    vec3 deepCobalt = mix(vec3(0.04, 0.26, 0.66), thShadow, hasTheme);
+    vec3 emeraldBar = mix(vec3(0.10, 0.78, 0.44), mix(thSecondary, thHighlight, 0.28), hasTheme);
 
     // Базовый вертикальный переход: светлое небо сверху → океанские полосы → светлый берег снизу
     vec3 streakCol = mix(pureLight, skyCyan, smoothstep(0.15, 0.52, uv.y));
@@ -306,29 +351,29 @@ void main() {
     vec3 seaTone = mix(pureLight, oceanBlue, smoothstep(0.28, 0.72, s1));
     seaTone = mix(seaTone, deepCobalt, smoothstep(0.58, 0.88, s2) * 0.72);
     // Тончайшие световые блики-прожилки горизонтальной выдержки
-    seaTone = mix(seaTone, pureLight, pow(fineLines, 3.0) * 0.45);
+    seaTone = mix(seaTone, pureLight, pow(fineLines, 3.0) * 0.45 * edgeBoost);
     streakCol = mix(streakCol, seaTone, waterBand);
 
     // Сочная изумрудно-бирюзовая полоса волны в нижней трети (как на референсе №2!)
     float waveCenter = -0.17 + sin(u_time * 0.45 + uv.x * 0.4) * 0.025;
     float emeraldMask = exp(-pow((uv.y - waveCenter) / (0.065 + 0.03 * energy), 2.0)) * (0.75 + 0.25 * s1);
-    vec3 accentWave = mix(emeraldBar, vec3(0.94, 0.46, 0.66), smoothstep(0.55, 1.0, warmth));
+    vec3 accentWave = mix(mix(emeraldBar, vec3(0.94, 0.46, 0.66), smoothstep(0.55, 1.0, warmth)), emeraldBar, hasTheme);
     streakCol = mix(streakCol, accentWave, emeraldMask * (0.82 + 0.14 * energy));
 
     // Нижняя светлая пена и мягкие лавандово-голубые полосы отражения
     float shoreMask = smoothstep(-0.24, -0.46, uv.y);
-    vec3 shoreCol = mix(pureLight, vec3(0.76, 0.84, 0.96), smoothstep(0.35, 0.75, s2) * 0.55);
+    vec3 shoreCol = mix(mix(pureLight, vec3(0.76, 0.84, 0.96), smoothstep(0.35, 0.75, s2) * 0.55), mix(thSurface, thHighlight, 0.45), hasTheme);
     streakCol = mix(streakCol, shoreCol, shoreMask * 0.88);
     col = streakCol;
   } else if (motifId == 3) {
     // infinite-glass: слоистые ботанические/архитектурные гребни со светящейся кромкой и прожилками (референс №1)
-    vec3 warmSky = mix(vec3(0.99, 0.97, 0.93), vec3(0.96, 0.88, 0.76), smoothstep(0.55, -0.25, uv.y));
+    vec3 warmSky = mix(mix(vec3(0.99, 0.97, 0.93), vec3(0.96, 0.88, 0.76), smoothstep(0.55, -0.25, uv.y)), thSurface, hasTheme);
     col = warmSky;
 
-    vec3 leafDark  = mix(vec3(0.08, 0.42, 0.22), vec3(0.10, 0.34, 0.52), 1.0 - warmth);
-    vec3 leafMid   = mix(vec3(0.28, 0.66, 0.34), vec3(0.26, 0.60, 0.68), 1.0 - warmth);
-    vec3 leafLight = mix(vec3(0.84, 0.95, 0.72), vec3(0.82, 0.94, 0.92), 1.0 - warmth);
-    vec3 rimWhite  = vec3(0.99, 0.99, 0.92);
+    vec3 leafDark  = mix(mix(vec3(0.08, 0.42, 0.22), vec3(0.10, 0.34, 0.52), 1.0 - warmth), thShadow, hasTheme);
+    vec3 leafMid   = mix(mix(vec3(0.28, 0.66, 0.34), vec3(0.26, 0.60, 0.68), 1.0 - warmth), thPrimary, hasTheme);
+    vec3 leafLight = mix(mix(vec3(0.84, 0.95, 0.72), vec3(0.82, 0.94, 0.92), 1.0 - warmth), thSecondary, hasTheme);
+    vec3 rimWhite  = mix(vec3(0.99, 0.99, 0.92), thHighlight, hasTheme);
 
     // 5 перекрывающихся слоёв (дуги-холмы + световые конусы-листья с тонкими параллельными прожилками)
     for (int layer = 0; layer < 5; layer++) {
@@ -370,38 +415,44 @@ void main() {
       }
     }
     // Мягкий светлый туман у самого низа кадра
-    col = mix(col, vec3(0.97, 0.98, 0.96), smoothstep(-0.28, -0.52, uv.y) * 0.82);
+    col = mix(col, mix(vec3(0.97, 0.98, 0.96), thSurface, hasTheme), smoothstep(-0.28, -0.52, uv.y) * 0.82);
   } else if (motifId == 4) {
-    // pastel-smoke: изящные шёлковые струи пастельного дыма на чистом светлом фоне
-    vec3 bgPaper = mix(vec3(0.97, 0.96, 0.97), vec3(0.98, 0.97, 0.96), smoothstep(-0.5, 0.5, uv.y));
-    col = bgPaper;
+    // pastel-smoke (v0.3.3): скульптурные шелковые световые складки-ленты со светящимися кромками и тонкими волокнами
+    vec3 silkBg = mix(mix(vec3(0.98, 0.96, 0.97), vec3(0.94, 0.95, 0.98), smoothstep(-0.5, 0.55, uv.y)), thSurface, hasTheme);
+    col = silkBg;
 
-    vec3 smokeRose = vec3(0.92, 0.76, 0.82);
-    vec3 smokeLav  = vec3(0.80, 0.81, 0.90);
-    vec3 smokeSage = vec3(0.80, 0.88, 0.84);
-    vec3 smokeDeep = vec3(0.68, 0.58, 0.68);
+    vec3 ribCore  = mix(mix(vec3(0.99, 0.96, 0.92), vec3(0.99, 0.92, 0.96), warmth), thHighlight, hasTheme);
+    vec3 ribWarm  = mix(vec3(0.95, 0.46, 0.68), thPrimary, hasTheme);
+    vec3 ribCool  = mix(vec3(0.44, 0.54, 0.94), thSecondary, hasTheme);
+    vec3 ribDeep  = mix(vec3(0.16, 0.18, 0.42), thShadow, hasTheme);
 
-    // 3 плавно поднимающихся и извивающихся шёлковых потока дыма (domain-warped ribbons)
-    for (int s = 0; s < 3; s++) {
-      float fs = float(s);
-      vec2 sp = uv + vec2((fs - 1.0) * 0.28, -u_time * (0.06 + motion * 0.08 + fs * 0.015));
-      float q1 = fbm(sp * 1.45 + vec2(fs * 3.1, t * 0.12), max(2, octaves - 1));
-      float q2 = fbm(sp * 2.35 + vec2(q1 * 1.8, -q1 * 1.4) + fs * 1.9, max(2, octaves - 1));
-
-      // Мягкая извилистая струя дыма с плавным рассеиванием по краям
-      float streamX = uv.x + (fs - 1.0) * 0.30 + (q1 - 0.5) * (0.58 + organic * 0.35) + (q2 - 0.5) * 0.22;
-      float wisp = exp(-pow(streamX / (0.20 + 0.14 * density + 0.08 * q2), 2.0));
-      // Внутренняя шёлковая слоистость дыма
-      float filament = smoothstep(0.28, 0.82, q2) * 0.75 + 0.25;
-      float smokeAlpha = wisp * filament * (0.48 + 0.18 * energy);
-
-      vec3 sCol = s == 0 ? mix(smokeRose, smokeDeep, q2 * 0.35)
-                : (s == 1 ? mix(smokeLav, smokeRose, q1 * 0.55)
-                          : mix(smokeSage, smokeLav, q2 * 0.45));
-      col = mix(col, sCol, clamp(smokeAlpha, 0.0, 0.72));
+    // 4 перекрывающиеся скульптурные шелковые волны, струящиеся вверх по диагонали
+    for (int rIdx = 0; rIdx < 4; rIdx++) {
+      float fr = float(rIdx);
+      float phase = u_time * (0.22 + motion * 0.30) + fr * 1.45;
+      float curve = sin(uv.y * (2.6 + fr * 0.35) - phase) * (0.18 + organic * 0.08)
+                  + cos(uv.y * 1.3 + phase * 0.6 + fr) * 0.08;
+      float ridgeX = (fr - 1.5) * 0.34 + curve;
+      float dx = uv.x - ridgeX;
+      // Правая (или левая, чередуясь) сторона складки плавно растворяется длинным градиентом
+      float dir = mod(fr, 2.0) < 0.5 ? 1.0 : -1.0;
+      float dist = dx * dir;
+      if (dist > -0.05) {
+        float mask = smoothstep(-0.016, 0.012, dist);
+        float grad = exp(-max(0.0, dist) * (3.2 - density * 0.8));
+        float rimGlow = exp(-pow(max(0.0, dist) / 0.020, 2.0)) * (0.62 + 0.25 * energy) * edgeBoost;
+        float fibers = smoothstep(0.74, 0.96, 0.5 + 0.5 * sin(dist * 44.0 * 3.14159 + uv.y * 6.0));
+        float tTone = clamp(fr / 3.0 * 0.7 + warmth * 0.3, 0.0, 1.0);
+        vec3 ribMid = mix(ribCool, ribWarm, tTone);
+        vec3 ribCol = mix(ribCore, ribMid, smoothstep(0.01, 0.22, dist));
+        ribCol = mix(ribCol, ribDeep, smoothstep(0.24, 0.58, dist) * 0.55);
+        ribCol = mix(ribCol, ribCore, fibers * 0.22 * grad);
+        ribCol = mix(ribCol, ribCore, clamp(rimGlow, 0.0, 0.88));
+        col = mix(col, ribCol, mask * clamp(grad * 0.92 + 0.08, 0.0, 0.94));
+      }
     }
-    // Деликатное светлое дыхание сверху
-    col = mix(col, bgPaper, smoothstep(0.25, 0.65, uv.y) * 0.30);
+    // Мягкий световой воздух сверху и снизу
+    col = mix(col, silkBg, smoothstep(0.32, 0.62, abs(uv.y)) * 0.42);
   }
 
   // --- СЛОЙ 3: ОПТИЧЕСКАЯ ОТДЕЛКА ---
@@ -414,8 +465,9 @@ void main() {
     col = mix(col * 0.93, col, vig);
   }
 
-  if (opticsId == 0 || opticsId == 2) {
-    float grainAmt = opticsId == 0 ? (0.016 + organic * 0.010) : 0.010;
+  if (opticsId == 0 || opticsId == 2 || hasTheme > 0.5) {
+    float baseGrain = opticsId == 0 ? (0.018 + organic * 0.010) : (opticsId == 2 ? 0.012 : 0.0);
+    float grainAmt = mix(baseGrain, 0.004 + thGrain * 0.036, hasTheme);
     float grain = (hash21(gl_FragCoord.xy + fract(u_time) * 17.0) - 0.5) * grainAmt;
     col += grain;
   }
@@ -424,7 +476,7 @@ void main() {
 }
 `;
 
-const FOUNDATION_UNIFORMS = Object.freeze([
+export const FOUNDATION_UNIFORMS = Object.freeze([
   'u_time',
   'u_seed',
   'u_complexity',
@@ -433,9 +485,107 @@ const FOUNDATION_UNIFORMS = Object.freeze([
   'u_sem1',
   'u_sem2',
   'u_layers',
+  'u_themeSurface',
+  'u_themePrimary',
+  'u_themeSecondary',
+  'u_themeHighlight',
+  'u_themeShadow',
 ] as const);
 
 export const FOUNDATION_SHADER_ID = 'sense.graphics.foundation.v1';
+
+const STYLE_ID_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/;
+const UNIFORM_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
+const FORBIDDEN_STYLE_IDS = new Set<string>(['__proto__', 'constructor', 'prototype', FOUNDATION_SHADER_ID]);
+const MAX_EXTRA_UNIFORMS = 16;
+
+function isValidGlslEs300(source: unknown): source is string {
+  return (
+    typeof source === 'string'
+    && source.length > 0
+    && source.length <= GRAPHICS_LIMITS.maxShaderSourceBytes
+    && source.trimStart().startsWith('#version 300 es')
+  );
+}
+
+/**
+ * Создаёт и строго валидирует кастомную визуальную стилистику (Style Pack) для WebGL2.
+ * Автоматически подключает стандартный вершинный шейдер и все 13 uniform'ов контракта Sense
+ * (время, seed, 11 семантических параметров, слои u_layers и кастомную тему u_theme*).
+ */
+export function defineVisualStyle(
+  input: VisualStyleInput,
+): Result<TrustedShaderSource, EngineError> {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: 'invalid-style' } };
+  }
+  const { id, fragment, vertex, extraUniforms } = input;
+  if (typeof id !== 'string' || !STYLE_ID_RE.test(id) || FORBIDDEN_STYLE_IDS.has(id)) {
+    return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: String(id) } };
+  }
+  if (!isValidGlslEs300(fragment)) {
+    return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: `${id}:invalid-fragment` } };
+  }
+  const resolvedVertex = vertex === undefined ? FOUNDATION_VERTEX_GLSL : vertex;
+  if (!isValidGlslEs300(resolvedVertex)) {
+    return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: `${id}:invalid-vertex` } };
+  }
+
+  const uniformSet = new Set<string>(FOUNDATION_UNIFORMS);
+  if (extraUniforms !== undefined) {
+    if (!Array.isArray(extraUniforms) || extraUniforms.length > MAX_EXTRA_UNIFORMS) {
+      return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: `${id}:invalid-uniforms` } };
+    }
+    for (const name of extraUniforms) {
+      if (typeof name !== 'string' || !UNIFORM_NAME_RE.test(name)) {
+        return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: `${id}:invalid-uniform` } };
+      }
+      uniformSet.add(name);
+    }
+  }
+
+  return {
+    ok: true,
+    value: Object.freeze({
+      id,
+      vertex: resolvedVertex,
+      fragment,
+      uniforms: Object.freeze([...uniformSet]),
+    }),
+  };
+}
+
+/**
+ * Собирает безопасный белый список шейдеров из встроенного фундамента и набора кастомных стилистик.
+ * Гарантирует отсутствие prototype pollution, дубликатов id и соблюдение лимита GRAPHICS_LIMITS.maxShaders.
+ */
+export function createStyleCatalog(
+  styles: readonly TrustedShaderSource[],
+): Result<Readonly<Record<string, TrustedShaderSource>>, EngineError> {
+  if (!Array.isArray(styles)) {
+    return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: 'invalid-catalog' } };
+  }
+  const catalog: Record<string, TrustedShaderSource> = Object.create(null);
+  catalog[FOUNDATION_SHADER_ID] = TRUSTED_SHADER_CATALOG[FOUNDATION_SHADER_ID]!;
+  for (const style of styles) {
+    if (
+      !style
+      || typeof style.id !== 'string'
+      || !STYLE_ID_RE.test(style.id)
+      || FORBIDDEN_STYLE_IDS.has(style.id)
+      || Object.hasOwn(catalog, style.id)
+      || !isValidGlslEs300(style.vertex)
+      || !isValidGlslEs300(style.fragment)
+    ) {
+      return { ok: false, error: { code: 'profile-program-unavailable', output: 'graphics', programId: String(style?.id ?? 'unknown') } };
+    }
+    if (Object.keys(catalog).length >= GRAPHICS_LIMITS.maxShaders) {
+      return { ok: false, error: { code: 'capacity-exceeded' } };
+    }
+    catalog[style.id] = style;
+  }
+  return { ok: true, value: Object.freeze(catalog) };
+}
 
 /**
  * Замкнутый реестр доверенных шейдеров. Произвольные/недоверенные GLSL-исходники запрещены.

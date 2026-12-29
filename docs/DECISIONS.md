@@ -184,3 +184,18 @@
   - *Отдельный шейдер на каждую комбинацию (4×5×4 = 80 программ):* неприемлемо по времени компиляции и памяти GPU.
   - *Растровые PNG/спрайты или сэмплы WAV/MP3:* нарушают процедурную детерминированность, раздувают бандл и теряют живую связь с 11 параметрами.
 - **Ссылки:** `packages/scenes/src/schema.ts`, `packages/graphics/src/shaders.ts`, `packages/audio/src/processor.ts`, `docs/architecture/{scenes,graphics,audio}.test.cjs`.
+
+## ADR-0011 — Декларативные кастомные темы (`VisualThemeV1`) и единый скульптурно-градиентный стиль (`v0.3.3`)
+
+- **Статус:** принято
+- **Контекст:** Потребителям движка (включая «Истину» и сторонние приложения) требуется возможность задавать собственные цветовые темы поверх всех процедурных фонов и мотивов без написания пользовательского GLSL/CSS и без риска инъекций или деградации производительности. Одновременно оставшиеся базовые визуалы (`pastel-smoke` и 4 фона) должны соответствовать единому скульптурно-градиентному стилю `v0.3.2`.
+- **Решение:**
+  1. Введён канонический версионируемый контракт `VisualThemeV1` (`packages/scenes/src/schema.ts`): 5 нормализованных sRGB-ролей (`surface`, `primary`, `secondary`, `highlight`, `shadow` в `[0, 1]^3`), `grain` (`0..1`), `contrast` (`0..1`) и опциональное `name` (1..48 символов без управляющих символов).
+  2. Добавлены фабрика `createVisualTheme()` (принимает `#RGB`/`#RRGGBB` или `[r, g, b]` и подставляет дефолты) и строгий валидатор `validateVisualTheme()` (блокирует прокси/геттеры, `NaN`/`Infinity`, выход за `[0, 1]`, посторонние поля и прототипы). Тема опционально сохраняется в `SceneCompositionV1.theme` и переживает `exportScene()` → `importScene()`.
+  3. В `packages/graphics` тема передаётся в единый доверенный GLSL ES 3.00 шейдер через 5 `vec4` uniforms (`u_themeSurface`, `u_themePrimary`, `u_themeSecondary`, `u_themeHighlight`, `u_themeShadow`), где `.w` несёт флаг активности (`0 | 1`), `grain` и `contrast` — без расширения структурного интерфейса `WebGL2LikeContext` и без перекомпиляции шейдера при вызове `graphics.setTheme(theme | null)`. CSS-fallback также применяет цвета активной темы.
+  4. `pastel-smoke` и все 4 базовых фона (`silk-veil`, `mist-field`, `frosted-glass`, `deep-bloom`) переведены на скульптурно-градиентную оптику со светящимися кромками и поддержкой `VisualThemeV1`.
+  5. **Уровень 2 (кастомные стилистики рендера для разработчиков):** добавлены `defineVisualStyle()` (валидация GLSL ES 3.00, лимит 32 КБ, автоматическое подключение `FOUNDATION_VERTEX_GLSL` и всех 13 стандартных uniform'ов), `createStyleCatalog()`, опция `styles` в `createGraphicsBackend()` и переключение на лету `graphics.setStyle(styleId)`. Белый список программ по-прежнему задаётся только кодом приложения при инициализации (недоверенные шейдеры из JSON/сцен невозможны).
+- **Альтернативы:**
+  - *Передавать произвольные CSS-переменные или фрагменты GLSL:* нарушает Security by Design, ломает нейтральную компиляцию и создаёт вектор DoS компилятора шейдеров.
+  - *Добавлять `uniform3f` в `WebGL2LikeContext`:* ломает обратную совместимость существующих моков и адаптеров.
+- **Ссылки:** `packages/scenes/src/schema.ts`, `packages/scenes/src/serialization.ts`, `packages/graphics/src/{types,fallback,backend,shaders}.ts`, `docs/architecture/{scenes,graphics}.test.cjs`.

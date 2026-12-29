@@ -190,169 +190,187 @@ void main() {
     col = mix(col, vec3(0.99, 0.97, 0.98), 0.25);
   }
 
-  // --- СЛОЙ 2: ПРОЦЕДУРНЫЙ ОБРАЗ (чистая пастель, мягкая оптика, аккуратность) ---
+  // --- СЛОЙ 2: ПРОЦЕДУРНЫЙ ОБРАЗ (v0.3.2: скульптурные градиенты, чёткие световые кромки, плёночное зерно) ---
   if (motifId == 1) {
-    // botanical-bloom: 1..5 пастельных пионов/магнолий с индивидуальными оттенками и тонами, чтобы не сливались
-    col = mix(vec3(0.97, 0.96, 0.97), vec3(0.99, 0.96, 0.95), smoothstep(-0.5, 0.5, uv.y));
+    // botanical-bloom: скульптурные 3D-градиентные лепестки-веера (референсы №3 Lovable + №4 Cobalt)
+    // warmth плавно переводит палитру от глубокого ультрамарина с кремовым светом (№4) к янтарно-маджентово-кобальтовому свечению (№3).
+    vec3 bgDark = mix(vec3(0.02, 0.04, 0.12), vec3(0.14, 0.12, 0.24), smoothstep(0.25, 0.85, warmth));
+    vec3 bgTop  = mix(vec3(0.06, 0.16, 0.52), vec3(0.32, 0.44, 0.96), smoothstep(0.25, 0.85, warmth));
+    col = mix(bgDark, bgTop, smoothstep(-0.6, 0.7, uv.y) * (0.55 + 0.35 * valence));
+
     float rotBase = u_time * (0.04 + motion * 0.08);
+    float spreadX = clamp(aspect * 0.42, 0.24, 0.46);
+    float spreadY = aspect < 0.9 ? 0.30 : 0.16;
 
     for (int fi = 0; fi < 5; fi++) {
       if (fi >= motifCount) break;
       float fIdx = float(fi);
 
-      // Органичная раскладка для 1..5 цветков, адаптивно подстраивается под горизонтальную и вертикальную область!
-      float spreadX = clamp(aspect * 0.42, 0.24, 0.46);
-      float spreadY = aspect < 0.9 ? 0.30 : 0.16;
-      vec2 basePos = vec2(0.0, 0.0);
-      float sizeMul = 1.0;
+      vec2 basePos = vec2(0.0, -0.06);
+      float sizeMul = 1.05;
       if (motifCount == 2) {
-        basePos = fi == 0 ? vec2(-spreadX * 0.58, spreadY * 0.35) : vec2(spreadX * 0.62, -spreadY * 0.38);
-        sizeMul = fi == 0 ? 0.86 : 0.74;
+        basePos = fi == 0 ? vec2(-spreadX * 0.55, -0.02) : vec2(spreadX * 0.58, -0.10);
+        sizeMul = fi == 0 ? 0.85 : 0.72;
       } else if (motifCount == 3) {
-        basePos = fi == 0 ? vec2(0.0, spreadY * 0.25)
-                : (fi == 1 ? vec2(-spreadX * 0.88, -spreadY * 0.55) : vec2(spreadX * 0.86, spreadY * 0.58));
-        sizeMul = fi == 0 ? 0.86 : (fi == 1 ? 0.68 : 0.64);
+        basePos = fi == 0 ? vec2(0.0, -0.04)
+                : (fi == 1 ? vec2(-spreadX * 0.86, -0.12) : vec2(spreadX * 0.84, 0.06));
+        sizeMul = fi == 0 ? 0.84 : (fi == 1 ? 0.66 : 0.62);
       } else if (motifCount == 4) {
-        basePos = fi == 0 ? vec2(-spreadX * 0.72, spreadY * 0.72)
-                : (fi == 1 ? vec2(spreadX * 0.68, spreadY * 0.62)
-                : (fi == 2 ? vec2(-spreadX * 0.48, -spreadY * 0.92) : vec2(spreadX * 0.78, -spreadY * 0.85)));
-        sizeMul = fi == 0 ? 0.76 : (fi == 1 ? 0.70 : (fi == 2 ? 0.62 : 0.58));
+        basePos = fi == 0 ? vec2(-spreadX * 0.68, spreadY * 0.65)
+                : (fi == 1 ? vec2(spreadX * 0.66, spreadY * 0.55)
+                : (fi == 2 ? vec2(-spreadX * 0.46, -spreadY * 0.88) : vec2(spreadX * 0.74, -spreadY * 0.82)));
+        sizeMul = fi == 0 ? 0.74 : (fi == 1 ? 0.68 : (fi == 2 ? 0.60 : 0.56));
       } else if (motifCount >= 5) {
-        basePos = fi == 0 ? vec2(0.0, 0.02)
-                : (fi == 1 ? vec2(-spreadX * 0.95, spreadY * 0.82)
-                : (fi == 2 ? vec2(spreadX * 0.95, spreadY * 0.72)
-                : (fi == 3 ? vec2(-spreadX * 0.72, -spreadY * 1.02) : vec2(spreadX * 0.76, -spreadY * 0.96))));
-        sizeMul = fi == 0 ? 0.78 : (fi == 1 ? 0.62 : (fi == 2 ? 0.60 : (fi == 3 ? 0.56 : 0.54)));
+        basePos = fi == 0 ? vec2(0.0, -0.02)
+                : (fi == 1 ? vec2(-spreadX * 0.92, spreadY * 0.78)
+                : (fi == 2 ? vec2(spreadX * 0.92, spreadY * 0.68)
+                : (fi == 3 ? vec2(-spreadX * 0.68, -spreadY * 0.96) : vec2(spreadX * 0.72, -spreadY * 0.90))));
+        sizeMul = fi == 0 ? 0.76 : (fi == 1 ? 0.60 : (fi == 2 ? 0.58 : (fi == 3 ? 0.54 : 0.52)));
       }
 
-      vec2 driftPos = vec2(sin(u_time * 0.22 + fIdx * 1.9) * 0.018, cos(u_time * 0.19 + fIdx * 2.3) * 0.014);
-      float bloomScale = (0.82 + 0.22 * energy + 0.05 * sin(u_time * (0.5 + rhythm) + fIdx * 1.4)) * sizeMul;
+      vec2 driftPos = vec2(sin(u_time * 0.22 + fIdx * 1.9) * 0.015, cos(u_time * 0.19 + fIdx * 2.3) * 0.012);
+      float bloomScale = (0.90 + 0.20 * energy + 0.04 * sin(u_time * (0.5 + rhythm) + fIdx * 1.4)) * sizeMul;
       vec2 p = (uv - (basePos + driftPos)) / bloomScale;
 
       float r = length(p);
-      if (r > 0.75) continue;
-      float ang = atan(p.y, p.x);
-
-      // У каждого цветка свой деликатный пастельный оттенок и тон (не сливаются!)
-      vec3 cOuter = vec3(0.98, 0.86, 0.89); // 0: пудрово-розовый пион
-      vec3 cMid   = vec3(0.96, 0.74, 0.81);
-      vec3 cInner = vec3(0.92, 0.60, 0.71);
-      vec3 cHeart = vec3(0.99, 0.93, 0.88);
-      if (fi == 1) {
-        // 1: нежный персиково-коралловый (теплее)
-        cOuter = vec3(0.99, 0.88, 0.84);
-        cMid   = vec3(0.97, 0.76, 0.70);
-        cInner = vec3(0.93, 0.62, 0.56);
-        cHeart = vec3(1.00, 0.95, 0.86);
-      } else if (fi == 2) {
-        // 2: дымчато-лавандовый (прохладнее)
-        cOuter = vec3(0.92, 0.88, 0.97);
-        cMid   = vec3(0.82, 0.77, 0.92);
-        cInner = vec3(0.71, 0.65, 0.85);
-        cHeart = vec3(0.97, 0.94, 0.98);
-      } else if (fi == 3) {
-        // 3: пыльно-ягодный / глубокий румянец (темнее по тону)
-        cOuter = vec3(0.95, 0.82, 0.86);
-        cMid   = vec3(0.88, 0.66, 0.74);
-        cInner = vec3(0.79, 0.50, 0.61);
-        cHeart = vec3(0.98, 0.90, 0.89);
-      } else if (fi == 4) {
-        // 4: светлый абрикосово-шалфейный крем (светлее по тону)
-        cOuter = vec3(0.96, 0.91, 0.85);
-        cMid   = vec3(0.94, 0.82, 0.74);
-        cInner = vec3(0.88, 0.71, 0.63);
-        cHeart = vec3(1.00, 0.97, 0.91);
-      }
-
-      float aura = smoothstep(0.62, 0.04, r);
-      col = mix(col, mix(col, cOuter, 0.55), aura * 0.42);
-
-      float softWarp = (fbm(p * 2.2 + vec2(t * 0.12 + fIdx * 2.7, -t * 0.09), max(2, octaves - 1)) - 0.5) * (0.07 + organic * 0.06);
+      if (r > 1.25) continue;
       float dirRot = mod(fIdx, 2.0) < 0.5 ? 1.0 : -1.0;
+      float ang = atan(p.y, p.x) + rotBase * dirRot + fIdx * 0.65;
 
-      for (int tier = 0; tier < 3; tier++) {
-        float ft = float(tier);
-        float a = ang + rotBase * dirRot * (1.0 - ft * 0.28) + ft * 0.628 + fIdx * 0.85;
-        float lobe = 0.5 + 0.5 * cos(a * 5.0 + sin(a * 2.0 + ft * 1.7 + fIdx) * 0.25);
-        float baseR = mix(0.30, 0.13, ft * 0.48);
-        float petalR = baseR + mix(0.14, 0.07, ft * 0.48) * pow(lobe, 0.85) + softWarp * (1.0 - ft * 0.25);
-        float edgeSoft = mix(0.105, 0.06, ft * 0.45);
-        float mask = smoothstep(petalR + edgeSoft, petalR - edgeSoft * 0.7, r);
-        float radialGrad = smoothstep(petalR, 0.02, r);
-        vec3 tierCol = tier == 0 ? mix(cOuter, cMid, radialGrad * 0.65)
-                     : (tier == 1 ? mix(cMid, cInner, radialGrad * 0.62)
-                                  : mix(cInner, cHeart, radialGrad * 0.75));
-        tierCol += vec3(0.025, 0.02, 0.02) * (1.0 - radialGrad) * mask;
-        col = mix(col, tierCol, mask * (0.48 + ft * 0.14));
-      }
+      // Скульптурный веер из 7 объёмных градиентных лепестков без шва atan (-pi..pi)
+      float petals = 7.0;
+      float sector = (ang / 6.28318530718 + 0.5) * petals;
+      float localU = fract(sector) - 0.5;
+      float edgeDist = 0.5 - abs(localU);
+      float sectorIdx = mod(floor(sector), petals);
 
-      float heartGlow = smoothstep(0.13, 0.0, r);
-      col = mix(col, cHeart, heartGlow * 0.60);
+      // Изогнутый контур вершины лепестка (параболическая капля-веер)
+      float arch = 0.64 + 0.32 * cos(localU * 3.14159) + 0.03 * sin(u_time * 0.6 + sectorIdx * 1.7);
+      float dTip = r - arch;
+      float petalMask = smoothstep(0.14, -0.02, dTip);
+
+      // Чёткий тонкий оптический шов/складка на границе соседних лепестков + 3D-выпуклость поперёк лепестка
+      float dome = pow(clamp(edgeDist * 2.0, 0.0, 1.0), 0.55);
+      float crease = smoothstep(0.0, 0.08, edgeDist);
+      float rimGlow = exp(-pow(dTip / 0.035, 2.0)) * (0.45 + 0.35 * energy);
+
+      // Индивидуальный сдвиг оттенка для каждого цветка, чтобы несколько цветков не сливались
+      float localWarmth = clamp(warmth + (fIdx - 1.0) * 0.16 * (motifCount > 1 ? 1.0 : 0.0), 0.0, 1.0);
+      vec3 cCoreWarm = vec3(1.00, 0.72, 0.24); // янтарное сердце (№3)
+      vec3 cMidWarm  = vec3(0.98, 0.16, 0.52); // сочная фуксия (№3)
+      vec3 cTipWarm  = vec3(0.76, 0.44, 0.98); // сиренево-фиолетовый ореол (№3)
+      vec3 cRimWarm  = vec3(0.30, 0.46, 0.98); // электрический кобальт (№3)
+
+      vec3 cCoreCool = vec3(0.99, 0.98, 0.93); // тёплый кремово-белый свет (№4)
+      vec3 cMidCool  = vec3(0.36, 0.56, 0.96); // сияющий небесно-синий (№4)
+      vec3 cTipCool  = vec3(0.05, 0.22, 0.86); // глубокий ультрамарин (№4)
+      vec3 cRimCool  = vec3(0.01, 0.03, 0.14); // бархатная тень (№4)
+
+      vec3 cCore = mix(cCoreCool, cCoreWarm, localWarmth);
+      vec3 cMid  = mix(cMidCool, cMidWarm, localWarmth);
+      vec3 cTip  = mix(cTipCool, cTipWarm, localWarmth);
+      vec3 cRim  = mix(cRimCool, cRimWarm, localWarmth);
+
+      // Многоступенчатый шелковистый радиальный градиент от сердца к краю лепестка
+      float g = clamp(r / max(0.15, arch), 0.0, 1.0);
+      vec3 gradCol = mix(cCore, cMid, smoothstep(0.04, 0.46, g));
+      gradCol = mix(gradCol, cTip, smoothstep(0.36, 0.82, g));
+      gradCol = mix(gradCol, cRim, smoothstep(0.72, 1.05, g));
+
+      // Скульптурный 3D-объём лепестка + чёткий шов + тонкое свечение кромки
+      gradCol *= (0.76 + 0.30 * dome) * (0.72 + 0.28 * crease);
+      gradCol += mix(vec3(0.45, 0.65, 1.0), vec3(1.0, 0.72, 0.92), localWarmth) * rimGlow * 0.45;
+      // Яркое тёплое ядро света в основании веера
+      gradCol = mix(gradCol, vec3(1.0, 0.97, 0.90), smoothstep(0.24, 0.0, r) * (0.65 + 0.25 * energy));
+
+      col = mix(col, gradCol, petalMask * (0.94 - fIdx * 0.04));
     }
   } else if (motifId == 2) {
-    // optical-mist: благородная пастельная акварельная глубина (шалфей, туманно-синий, жемчуг — без резкости)
-    vec3 mistPearl = vec3(0.95, 0.96, 0.96);
-    vec3 mistSage  = vec3(0.76, 0.87, 0.85);
-    vec3 mistSlate = vec3(0.56, 0.69, 0.76);
-    vec3 mistDeep  = vec3(0.36, 0.50, 0.60);
+    // optical-mist: горизонтальная оптическая выдержка — шёлковые полосы океана и неба (референс №2)
+    float driftX = u_time * (0.08 + motion * 0.16);
+    // Сильная горизонтальная анизотропия (motion blur вдоль горизонта)
+    float yBand = uv.y * (1.8 + density * 1.4);
+    float s1 = fbm(vec2(uv.x * 0.14 + driftX, yBand * 4.2), max(2, octaves - 1));
+    float s2 = fbm(vec2(uv.x * 0.08 - driftX * 0.6, yBand * 9.5 + 3.1), max(2, octaves - 1));
+    float fineLines = 0.5 + 0.5 * sin(uv.y * (48.0 + density * 24.0) + s1 * 5.0 - u_time * (0.6 + rhythm));
 
-    float rotA = u_time * (0.06 + motion * 0.10);
-    float ca = cos(rotA); float sa = sin(rotA);
-    vec2 rp = mat2(ca, -sa, sa, ca) * uv;
+    vec3 skyCyan    = vec3(0.62, 0.90, 0.99);
+    vec3 pureLight  = vec3(0.97, 0.99, 1.00);
+    vec3 oceanBlue  = vec3(0.08, 0.48, 0.86);
+    vec3 deepCobalt = vec3(0.04, 0.26, 0.66);
+    vec3 emeraldBar = vec3(0.10, 0.78, 0.44);
 
-    // Очень плавный, текучий шёлковый поток в расфокусе
-    vec2 q = vec2(
-      fbm(rp * 1.15 + vec2(t * 0.14, -t * 0.10), octaves),
-      fbm(rp * 1.15 + vec2(-t * 0.11, t * 0.13) + 3.7, octaves)
-    );
-    vec2 wp = rp + (q - 0.5) * (0.70 + organic * 0.45);
-    float d = length(wp * vec2(0.88, 1.0));
+    // Базовый вертикальный переход: светлое небо сверху → океанские полосы → светлый берег снизу
+    vec3 streakCol = mix(pureLight, skyCyan, smoothstep(0.15, 0.52, uv.y));
+    float waterBand = smoothstep(0.32, 0.22, uv.y) * smoothstep(-0.48, -0.26, uv.y);
+    vec3 seaTone = mix(pureLight, oceanBlue, smoothstep(0.28, 0.72, s1));
+    seaTone = mix(seaTone, deepCobalt, smoothstep(0.58, 0.88, s2) * 0.72);
+    // Тончайшие световые блики-прожилки горизонтальной выдержки
+    seaTone = mix(seaTone, pureLight, pow(fineLines, 3.0) * 0.45);
+    streakCol = mix(streakCol, seaTone, waterBand);
 
-    // Мягкие, бархатные волны света без резких контрастов
-    float waveA = 0.5 + 0.5 * sin(d * 4.2 - u_time * (0.45 + rhythm * 0.6) + q.x * 2.2);
-    float waveB = fbm(wp * 1.55 + vec2(0.0, -t * 0.12), max(2, octaves - 1));
-    float blend = smoothstep(0.15, 0.88, waveA * 0.55 + waveB * 0.45);
-    float centerFocus = smoothstep(1.10, 0.05, d);
+    // Сочная изумрудно-бирюзовая полоса волны в нижней трети (как на референсе №2!)
+    float waveCenter = -0.17 + sin(u_time * 0.45 + uv.x * 0.4) * 0.025;
+    float emeraldMask = exp(-pow((uv.y - waveCenter) / (0.065 + 0.03 * energy), 2.0)) * (0.75 + 0.25 * s1);
+    vec3 accentWave = mix(emeraldBar, vec3(0.94, 0.46, 0.66), smoothstep(0.55, 1.0, warmth));
+    streakCol = mix(streakCol, accentWave, emeraldMask * (0.82 + 0.14 * energy));
 
-    vec3 optCol = mix(mistPearl, mistSage, smoothstep(0.05, 0.60, blend));
-    optCol = mix(optCol, mistSlate, smoothstep(0.38, 0.82, blend) * centerFocus);
-    optCol = mix(optCol, mistDeep, smoothstep(0.68, 0.98, blend) * centerFocus * 0.55);
-    // Мягкий перламутровый свет в центре
-    optCol = mix(optCol, vec3(0.97, 0.98, 0.98), smoothstep(0.45, 0.0, d) * (0.28 + 0.15 * energy));
-    col = mix(mistPearl, optCol, 0.88);
+    // Нижняя светлая пена и мягкие лавандово-голубые полосы отражения
+    float shoreMask = smoothstep(-0.24, -0.46, uv.y);
+    vec3 shoreCol = mix(pureLight, vec3(0.76, 0.84, 0.96), smoothstep(0.35, 0.75, s2) * 0.55);
+    streakCol = mix(streakCol, shoreCol, shoreMask * 0.88);
+    col = streakCol;
   } else if (motifId == 3) {
-    // infinite-glass: мягкое бесконечное погружение сквозь полупрозрачные перламутровые световые вуали
-    // Никаких прямоугольных рамок — только плавные воздушные световые горизонты/волны глубины!
-    col = mix(vec3(0.96, 0.97, 0.98), vec3(0.92, 0.94, 0.96), smoothstep(-0.5, 0.5, uv.y));
-    float fall = fract(u_time * (0.075 + motion * 0.12));
+    // infinite-glass: слоистые ботанические/архитектурные гребни со светящейся кромкой и прожилками (референс №1)
+    vec3 warmSky = mix(vec3(0.99, 0.97, 0.93), vec3(0.96, 0.88, 0.76), smoothstep(0.55, -0.25, uv.y));
+    col = warmSky;
 
-    vec3 veilLight = vec3(0.98, 0.99, 0.99);
-    vec3 veilMist  = vec3(0.82, 0.89, 0.91);
-    vec3 veilTeal  = vec3(0.64, 0.78, 0.81);
-    vec3 veilWarm  = vec3(0.91, 0.88, 0.92);
+    vec3 leafDark  = mix(vec3(0.08, 0.42, 0.22), vec3(0.10, 0.34, 0.52), 1.0 - warmth);
+    vec3 leafMid   = mix(vec3(0.28, 0.66, 0.34), vec3(0.26, 0.60, 0.68), 1.0 - warmth);
+    vec3 leafLight = mix(vec3(0.84, 0.95, 0.72), vec3(0.82, 0.94, 0.92), 1.0 - warmth);
+    vec3 rimWhite  = vec3(0.99, 0.99, 0.92);
 
-    for (int i = 0; i < 6; i++) {
-      float fi = float(i);
-      float z = fract(fall + fi / 6.0); // 0 = далеко в центре, 1 = плавно раскрывается и растворяется
-      float radius = mix(0.06, 1.25, z * z);
-      float fade = smoothstep(0.0, 0.25, z) * smoothstep(1.0, 0.65, z);
+    // 5 перекрывающихся слоёв (дуги-холмы + световые конусы-листья с тонкими параллельными прожилками)
+    for (int layer = 0; layer < 5; layer++) {
+      float fl = float(layer);
+      float sway = sin(u_time * (0.28 + motion * 0.35) + fl * 1.4) * 0.04;
+      float baseY = 0.34 - fl * 0.175;
+      float archX = (uv.x + (mod(fl, 2.0) < 0.5 ? -0.22 : 0.25) + sway);
+      // Плавная широкая дуга гребня
+      float ridgeY = baseY - 0.16 * archX * archX;
+      float distDown = ridgeY - uv.y;
+      if (distDown > -0.04) {
+        float mask = smoothstep(-0.012, 0.008, distDown);
+        float fadeDown = exp(-max(0.0, distDown) * (3.6 - density * 0.8));
+        float topGlow = exp(-pow(max(0.0, distDown) / 0.022, 2.0));
+        float veins = smoothstep(0.76, 0.96, 0.5 + 0.5 * sin(distDown * 58.0 * 3.14159));
+        float depthMix = fl / 4.0;
+        vec3 layerBase = mix(leafLight, mix(leafMid, leafDark, depthMix), smoothstep(0.0, 0.35, distDown + depthMix * 0.25));
+        layerBase = mix(layerBase, rimWhite, veins * 0.16 * fadeDown);
+        layerBase = mix(layerBase, rimWhite, topGlow * (0.55 + 0.25 * energy));
+        col = mix(col, layerBase, mask * clamp(fadeDown * 0.95 + 0.18, 0.0, 0.96));
+      }
 
-      float ang = atan(uv.y, uv.x);
-      float wave = (fbm(uv * (1.8 / max(0.25, radius)) + vec2(t * 0.10, fi * 2.1), 2) - 0.5) * 0.18 * radius;
-      float ringDist = abs(length(uv * vec2(0.82, 1.0)) - radius + wave);
-
-      // Очень мягкая, широкая матовая световая волна (никаких тонких резких линий!)
-      float softBand = smoothstep(0.22 * radius + 0.06, 0.0, ringDist) * fade;
-      float innerGlow = smoothstep(radius + 0.12, radius - 0.20, length(uv * vec2(0.82, 1.0))) * fade * 0.14;
-
-      vec3 layerCol = mod(fi, 2.0) < 0.5
-        ? mix(veilMist, veilTeal, smoothstep(0.15, 0.85, z))
-        : mix(veilLight, veilWarm, smoothstep(0.20, 0.85, z));
-
-      col = mix(col, layerCol, softBand * (0.42 + 0.16 * density) + innerGlow);
+      // На слоях 1 и 3 рисуем отдельный чистый светящийся пик-лист (без вертикальных швов!)
+      if (layer == 1 || layer == 3) {
+        float peakTipY = layer == 1 ? 0.26 : 0.06;
+        float peakX = uv.x - (layer == 1 ? 0.20 : -0.26) - sway * 0.7;
+        float peakH = peakTipY - abs(peakX) * 1.15 + 0.03 * exp(-pow(peakX / 0.065, 2.0));
+        float pDown = peakH - uv.y;
+        if (pDown > -0.03) {
+          float pMask = smoothstep(-0.010, 0.008, pDown);
+          float pFade = exp(-max(0.0, pDown) * 2.8);
+          float pRim = exp(-pow(max(0.0, pDown) / 0.020, 2.0));
+          float pVein = smoothstep(0.78, 0.96, 0.5 + 0.5 * sin((peakX / max(0.06, peakTipY + 0.04 - uv.y)) * 18.0 * 3.14159));
+          vec3 pCol = mix(leafLight, leafMid, smoothstep(0.0, 0.32, pDown));
+          pCol = mix(pCol, rimWhite, pVein * 0.42 * pFade);
+          pCol = mix(pCol, rimWhite, pRim * (0.65 + 0.25 * energy));
+          col = mix(col, pCol, pMask * clamp(pFade * 0.95 + 0.12, 0.0, 0.96));
+        }
+      }
     }
-    // Спокойное светлое ядро в глубине портала
-    col = mix(col, vec3(0.99, 0.99, 1.0), smoothstep(0.32, 0.0, length(uv)) * 0.55);
+    // Мягкий светлый туман у самого низа кадра
+    col = mix(col, vec3(0.97, 0.98, 0.96), smoothstep(-0.28, -0.52, uv.y) * 0.82);
   } else if (motifId == 4) {
     // pastel-smoke: изящные шёлковые струи пастельного дыма на чистом светлом фоне
     vec3 bgPaper = mix(vec3(0.97, 0.96, 0.97), vec3(0.98, 0.97, 0.96), smoothstep(-0.5, 0.5, uv.y));

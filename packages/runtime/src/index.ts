@@ -1,8 +1,8 @@
 export type { EngineError, Result, SessionSeconds } from '../../core/src/index.js';
 export type { SemanticParameters } from '../../parameters/src/index.js';
 export type { ProfilePlan } from '../../profiles/src/index.js';
-export type { RgbColor, VisualThemeV1 } from '../../scenes/src/index.js';
-export { validateVisualTheme } from '../../scenes/src/index.js';
+export type { LayerStackV1, RgbColor, ShapePrimitiveKind, VisualEffectsV1, VisualLayerKind, VisualLayerV1, VisualThemeV1 } from '../../scenes/src/index.js';
+export { SHAPE_PRIMITIVE_KINDS, VISUAL_LAYER_KINDS, validateLayerStack, validateVisualEffects, validateVisualTheme } from '../../scenes/src/index.js';
 
 export type {
   DecodedGateWord,

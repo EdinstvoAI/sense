@@ -70,6 +70,8 @@ function canonicalizeScene(scene: SceneV1): Record<string, unknown> {
 
   if (scene.composition) {
     const th = scene.composition.theme;
+    const ef = scene.composition.effects;
+    const ls = scene.composition.layers;
     base.composition = {
       background: scene.composition.background,
       motif: scene.composition.motif,
@@ -87,6 +89,38 @@ function canonicalizeScene(scene: SceneV1): Record<string, unknown> {
           shadow: [th.shadow[0], th.shadow[1], th.shadow[2]],
           grain: th.grain,
           contrast: th.contrast,
+        },
+      } : {}),
+      ...(ef !== undefined ? {
+        effects: {
+          version: ef.version,
+          grain: ef.grain,
+          bloom: ef.bloom,
+          soften: ef.soften,
+          glass: ef.glass,
+          starlight: ef.starlight,
+          vignette: ef.vignette,
+          colorBlend: ef.colorBlend,
+        },
+      } : {}),
+      ...(ls !== undefined ? {
+        layers: {
+          version: ls.version,
+          layers: ls.layers.map((l) => ({
+            kind: l.kind,
+            ...(l.shape !== undefined ? { shape: l.shape } : {}),
+            x: l.x,
+            y: l.y,
+            scaleX: l.scaleX,
+            scaleY: l.scaleY,
+            angle: l.angle,
+            opacity: l.opacity,
+            blur: l.blur,
+            glow: l.glow,
+            symmetry: l.symmetry,
+            colorA: [l.colorA[0], l.colorA[1], l.colorA[2]],
+            colorB: [l.colorB[0], l.colorB[1], l.colorB[2]],
+          })),
         },
       } : {}),
     };
